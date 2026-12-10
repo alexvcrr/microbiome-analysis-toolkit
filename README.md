@@ -1,5 +1,8 @@
 # microbiome-analysis-toolkit
 
+[![ci](https://github.com/alexvcrr/microbiome-analysis-toolkit/actions/workflows/ci.yml/badge.svg)](https://github.com/alexvcrr/microbiome-analysis-toolkit/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Guardrails, review architecture and a reproducible Nextflow project template for microbiome
 (16S, shotgun), untargeted metabolomics and community metabolic modelling (MICOM/AGORA2)
 analyses run with an AI coding assistant ([Claude Code](https://claude.com/claude-code)) on a
