@@ -1,0 +1,179 @@
+"""Unit tests for the kit's validation / QC / provenance scripts. Run: python -m pytest tests/ -q"""
+import json
+import subprocess
+import sys
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SCRIPTS = ROOT / "scripts"
+
+
+def run(script, *args, cwd=None):
+    return subprocess.run([sys.executable, str(SCRIPTS / script), *map(str, args)], capture_output=True, text=True, cwd=cwd)
+
+
+def make_project(tmp, samples, files=(), params_extra=None):
+    (tmp / "data/meta").mkdir(parents=True)
+    (tmp / "data/raw/16s").mkdir(parents=True)
+    pd.DataFrame(samples).to_csv(tmp / "data/meta/samples.tsv", sep="\t", index=False)
+    for f in files:
+        (tmp / "data/raw/16s" / f).write_text(f)
+    params = {"seed": 1, "samples": "data/meta/samples.tsv", "amplicon": {"reads_dir": "data/raw/16s"},
+              "validation": {"required_columns": ["sample_id", "group", "batch"], "id_pattern": r"^[A-Za-z0-9._-]+$",
+                             "variables_of_interest": ["group"], "nuisance_variables": ["batch"],
+                             "fail_cramers_v": 0.9, "warn_cramers_v": 0.5,
+                             "raw_files": ["{amplicon.reads_dir}/{sample_id}_R1.fastq.gz"],
+                             "orphan_raw_files": "warn", "raw_checksums": "off"}}
+    for k, v in (params_extra or {}).items():
+        params["validation"][k] = v
+    (tmp / "params.json").write_text(json.dumps(params))
+    return tmp
+
+
+def balanced():
+    return {"sample_id": ["S1", "S2", "S3", "S4"], "group": ["A", "B", "A", "B"], "batch": ["x", "x", "y", "y"]}
+
+
+def test_validate_passes_balanced_design(tmp_path):
+    p = make_project(tmp_path, balanced(), [f"S{i}_R1.fastq.gz" for i in range(1, 5)])
+    r = run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    assert r.returncode == 0, r.stdout + r.stderr
+    v = pd.read_csv(p / "sample_validation.tsv", sep="\t")
+    assert (v["status"] != "FAIL").all()
+
+
+def test_validate_fails_duplicate_ids_and_missing_files(tmp_path):
+    s = balanced()
+    s["sample_id"] = ["S1", "S1", "s3 ", "S4"]
+    p = make_project(tmp_path, s, ["S1_R1.fastq.gz"])
+    r = run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    assert r.returncode == 1
+    v = pd.read_csv(p / "sample_validation.tsv", sep="\t").set_index("check")["status"]
+    assert v["sample_id_unique"] == "FAIL" and v["raw_files_present"] == "FAIL" and v["sample_id_pattern"] == "FAIL"
+
+
+def test_validate_fails_confounded_design(tmp_path):
+    s = balanced()
+    s["batch"] = ["x", "y", "x", "y"]          # batch == group: fully confounded
+    p = make_project(tmp_path, s, [f"S{i}_R1.fastq.gz" for i in range(1, 5)])
+    r = run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    assert r.returncode == 1
+    v = pd.read_csv(p / "sample_validation.tsv", sep="\t").set_index("check")["status"]
+    assert v["confounding:group~batch"] == "FAIL"
+
+
+def test_validate_reports_orphan_raw_file(tmp_path):
+    p = make_project(tmp_path, balanced(), [f"S{i}_R1.fastq.gz" for i in range(1, 6)])
+    run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    v = pd.read_csv(p / "sample_validation.tsv", sep="\t").set_index("check")
+    assert v.loc["raw_files_without_sample_row", "status"] == "WARN" and "S5" in v.loc["raw_files_without_sample_row", "detail"]
+
+
+def test_validate_checksum_mismatch(tmp_path):
+    p = make_project(tmp_path, balanced(), [f"S{i}_R1.fastq.gz" for i in range(1, 5)],
+                     {"raw_checksums": "full", "raw_manifest": "data/meta/raw_manifest.sha256"})
+    (p / "data/meta/raw_manifest.sha256").write_text("0" * 64 + "  ./16s/S1_R1.fastq.gz\n")
+    r = run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    assert r.returncode == 1
+    v = pd.read_csv(p / "sample_validation.tsv", sep="\t").set_index("check")["status"]
+    assert v["raw_checksums"] == "FAIL"
+
+
+def gate_setup(tmp, gates, max_drop=0.5):
+    (tmp / "tables").mkdir()
+    pd.DataFrame({"sample_id": ["S1", "S2", "S3", "S4"], "nonchim": [9000, 100, 8000, 7000]}).to_csv(tmp / "tables/read_tracking.tsv", sep="\t", index=False)
+    pd.DataFrame({"sample_id": ["S1", "S2", "S3", "S4"]}).to_csv(tmp / "samples.tsv", sep="\t", index=False)
+    (tmp / "params.json").write_text(json.dumps({"amplicon": {"min_reads": 5000}, "qc": {"max_drop_fraction": max_drop, "gates": gates}}))
+    return run("qc_gates.py", "--params", tmp / "params.json", "--samples", tmp / "samples.tsv", "--tables", tmp / "tables", "--outdir", tmp)
+
+
+def test_qc_gates_drop_and_fail(tmp_path):
+    g = [{"name": "min_reads", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold_key": "amplicon.min_reads", "action": "drop"},
+         {"name": "absent", "table": "nope.tsv", "column": "x", "op": ">=", "threshold": 1, "action": "fail"}]
+    r = gate_setup(tmp_path, g)
+    assert r.returncode == 0, r.stderr
+    gates = pd.read_csv(tmp_path / "gates.tsv", sep="\t").set_index("gate")
+    assert gates.loc["min_reads", "status"] == "dropped" and gates.loc["absent", "status"] == "not_run"
+    assert pd.read_csv(tmp_path / "passing_samples.tsv", sep="\t")["sample_id"].tolist() == ["S1", "S3", "S4"]
+
+
+def test_qc_gates_max_drop_fraction(tmp_path):
+    g = [{"name": "min_reads", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold": 8500, "action": "drop"}]
+    assert gate_setup(tmp_path, g, max_drop=0.5).returncode == 1     # 3/4 dropped
+
+
+def test_qc_gates_aggregate_fail(tmp_path):
+    g = [{"name": "median_reads", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold": 9000, "action": "fail", "aggregate": "median"}]
+    assert gate_setup(tmp_path, g).returncode == 1
+
+
+def test_score_mock(tmp_path):
+    pd.DataFrame({"taxon": ["a", "b", "c", "z"], "MOCK": [50, 50, 0, 0], "BLANK": [0, 0, 0, 5000], "S1": [10, 10, 10, 10000]}).to_csv(tmp_path / "t.tsv", sep="\t", index=False)
+    pd.DataFrame({"taxon": ["a", "b", "c"], "rel_abundance": [1, 1, 1]}).to_csv(tmp_path / "e.tsv", sep="\t", index=False)
+    (tmp_path / "p.json").write_text(json.dumps({"controls": {"mock_samples": ["MOCK"], "blank_samples": ["BLANK"], "detection_threshold": 0.001,
+                                                             "min_mock_recall": 0.9, "max_blank_read_fraction": 0.1, "action": "fail"}}))
+    r = run("score_mock.py", "--table", tmp_path / "t.tsv", "--expected", tmp_path / "e.tsv", "--params", tmp_path / "p.json", "--out", tmp_path / "o.tsv")
+    assert r.returncode == 1
+    o = pd.read_csv(tmp_path / "o.tsv", sep="\t").set_index("sample_id")
+    assert abs(o.loc["MOCK", "recall"] - 2 / 3) < 0.01 and o.loc["BLANK", "status"].startswith("FAIL")
+
+
+def test_plan_hash_ignores_deviations(tmp_path):
+    sys.path.insert(0, str(SCRIPTS))
+    from plan_hash import plan_hash
+    p = tmp_path / "plan.md"
+    p.write_text("# Plan\nPrimary: X\n\n## Deviations\n")
+    h = plan_hash(p)
+    p.write_text("# Plan\nPrimary: X\n\n## Deviations\n- 2026-12-10: changed Y because Z\n")
+    assert plan_hash(p) == h
+    p.write_text("# Plan\nPrimary: CHANGED\n\n## Deviations\n")
+    assert plan_hash(p) != h
+
+
+def test_compare_outputs(tmp_path):
+    for d, txt in (("a", "1"), ("b", "1")):
+        (tmp_path / d).mkdir()
+        (tmp_path / d / "x.tsv").write_text(txt)
+    assert run("compare_outputs.py", tmp_path / "a", tmp_path / "b", tmp_path / "o.tsv", "x.tsv").returncode == 0
+    (tmp_path / "b/x.tsv").write_text("2")
+    assert run("compare_outputs.py", tmp_path / "a", tmp_path / "b", tmp_path / "o.tsv", "x.tsv").returncode == 1
+
+
+def test_report_numbers(tmp_path):
+    q = tmp_path / "r.qmd"
+    q.write_text("---\ntitle: x\n---\n# Results 2.1\nShannon was higher (p = 0.03).\n"
+                 "Shannon was higher (`r fmt_p(res$p)`).\nWe used the V4 region.\n```{r}\nx <- 0.05\n```\n"
+                 "Retention was 85% <!-- literal-ok -->\n")
+    r = run("check_report_numbers.py", q)
+    assert r.returncode == 1 and r.stdout.count("\n") == 1 and "p = 0.03" in r.stdout
+
+
+@pytest.mark.parametrize("fc,expect_effects", [(4.0, 10), (1.0, 0)])
+def test_simulator_truth(tmp_path, fc, expect_effects):
+    sim = ROOT / "tests/known_answer/simulate.py"
+    r = subprocess.run([sys.executable, str(sim), "--outdir", tmp_path, "--seed", "3", "--fold-change", str(fc)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert pd.read_csv(tmp_path / "truth.tsv", sep="\t")["is_effect"].sum() == expect_effects
+    counts = pd.read_csv(tmp_path / "counts.tsv", sep="\t", index_col=0)
+    assert (counts.sum() == 20000).all()
+
+
+def test_validate_subject_id_vs_label(tmp_path):
+    s = {"sample_id": ["M01.d0", "M01.d14", "M02.d0", "M02.d14"], "group": ["A", "A", "B", "B"],
+         "batch": ["x", "y", "x", "y"], "mouse_id": ["M01", "M01", "M02", "M01"]}   # last row wrong
+    p = make_project(tmp_path, s, [f"{i}_R1.fastq.gz" for i in s["sample_id"]],
+                     {"subject_column": "mouse_id", "subject_label_regex": r"^(M[0-9]+)[.]"})
+    r = run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    assert r.returncode == 1
+    v = pd.read_csv(p / "sample_validation.tsv", sep="	").set_index("check")
+    assert v.loc["subject_id_vs_label", "status"] == "FAIL" and "M02.d14" in v.loc["subject_id_vs_label", "detail"]
+
+
+def test_validate_unquoted_off_means_off(tmp_path):
+    p = make_project(tmp_path, balanced(), [f"S{i}_R1.fastq.gz" for i in range(1, 5)], {"raw_checksums": False})
+    run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    v = pd.read_csv(p / "sample_validation.tsv", sep="	").set_index("check")
+    assert v.loc["raw_checksums", "status"] == "WARN"

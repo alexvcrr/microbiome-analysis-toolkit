@@ -1,0 +1,91 @@
+{
+  "enabledPlugins": {
+    "asta-tools@asta-plugins": true
+  },
+  "extraKnownMarketplaces": {
+    "asta-plugins": {
+      "source": {
+        "source": "git",
+        "url": "https://github.com/allenai/asta-plugins.git"
+      }
+    }
+  },
+  "theme": "auto",
+  "switchModelsOnFlag": true,
+  "permissions": {
+    "deny": [
+      "Bash(conda install:*)",
+      "Bash(git push --force:*)",
+      "Bash(mamba install:*)",
+      "Bash(pip install:*)",
+      "Bash(pip3 install:*)",
+      "Bash(rm -rf:*)",
+      "Bash(sudo:*)",
+      "Edit(**/*.lock.yml)",
+      "Edit(data/raw/**)",
+      "Edit(results/**)",
+      "Read(**/*license*.lic)",
+      "Read(**/.env)",
+      "Write(data/raw/**)",
+      "Write(results/**)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(sbatch:*)",
+      "Bash(scancel:*)",
+      "Bash(snakemake:*)",
+      "Bash(nextflow clean:*)"
+    ]
+  },
+  "env": {
+    "PYTHONHASHSEED": "0"
+  },
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/lint.sh",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/guard_bash.sh",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/env_report.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$HOME/.claude/hooks/provenance_check.sh",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

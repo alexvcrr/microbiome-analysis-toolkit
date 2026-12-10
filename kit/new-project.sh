@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Create (or retrofit) an analysis project from the kit template.
+#
+#   claude-new-project <folder> [--name NAME] [--no-git]
+#
+# - New folder: copies the template, fills in the project name, runs git init + a first commit.
+# - Existing folder: adds only the files that are missing (never overwrites), lists what it skipped,
+#   and leaves git alone if the folder is already a repository.
+set -euo pipefail
+
+SELF="$(readlink -f "${BASH_SOURCE[0]}")"
+TEMPLATE="$(dirname "$SELF")/project-template"
+[ -d "$TEMPLATE" ] || { echo "template not found at $TEMPLATE" >&2; exit 1; }
+
+DIR=""; NAME=""; GIT=1
+while [ $# -gt 0 ]; do
+  case $1 in
+    --name) NAME="$2"; shift;;
+    --no-git) GIT=0;;
+    -h|--help) sed -n 2,9p "$SELF"; exit 0;;
+    -*) echo "unknown option: $1" >&2; exit 1;;
+    *) DIR="$1";;
+  esac
+  shift
+done
+[ -n "$DIR" ] || { sed -n 2,9p "$SELF"; exit 1; }
+
+mkdir -p "$DIR"; DIR="$(cd "$DIR" && pwd)"
+NAME="${NAME:-$(basename "$DIR")}"
+existing=0; [ -n "$(ls -A "$DIR" 2>/dev/null)" ] && existing=1
+
+# Copy file by file so nothing is ever overwritten
+added=(); skipped=()
+while IFS= read -r -d '' src; do
+  rel="${src#"$TEMPLATE"/}"; dst="$DIR/$rel"
+  if [ -e "$dst" ]; then skipped+=("$rel"); continue; fi
+  mkdir -p "$(dirname "$dst")"; cp -p "$src" "$dst"; added+=("$rel")
+done < <(find "$TEMPLATE" -type f -print0)
+
+# Fill in the project name only in files we just created
+for rel in "${added[@]}"; do
+  case "$rel" in
+    CLAUDE.md)          sed -i "s|<PROJECT NAME>|$NAME|" "$DIR/$rel";;
+    config/config.yaml) sed -i "s|\"<project-name>\"|\"$NAME\"|" "$DIR/$rel";;
+  esac
+done
+chmod +x "$DIR"/scripts/*.py "$DIR"/workflow/run_slurm.sh "$DIR"/tests/*.sh 2>/dev/null || true
+
+# Existing CLAUDE.md kept? Drop the template next to it so the project sections can be merged in.
+for s in "${skipped[@]}"; do
+  if [ "$s" = "CLAUDE.md" ] && [ ! -e "$DIR/CLAUDE.kit-template.md" ]; then
+    sed "s|<PROJECT NAME>|$NAME|" "$TEMPLATE/CLAUDE.md" > "$DIR/CLAUDE.kit-template.md"
+    added+=("CLAUDE.kit-template.md (merge into your CLAUDE.md, then delete)")
+  fi
+done
+
+echo "Project: $NAME  ($DIR)"
+echo "  added ${#added[@]} file(s)"
+if [ "${#skipped[@]}" -gt 0 ]; then
+  echo "  kept ${#skipped[@]} existing file(s) unchanged:"; printf '    %s\n' "${skipped[@]}"
+fi
+
+if [ "$GIT" = 1 ]; then
+  if git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    echo "  git: existing repository left as is. Review and commit the added files yourself."
+  else
+    git -C "$DIR" init -q
+    git -C "$DIR" add -A
+    if git -C "$DIR" -c core.hooksPath=/dev/null commit -qm "Project scaffold from claude-microbiome-kit" 2>/dev/null; then
+      echo "  git: initialized with a first commit"
+    else
+      echo "  git: initialized and files staged (set git user.name/user.email, then commit)"
+    fi
+  fi
+fi
+
+cat <<EOF
+
+Next steps:
+  1. Edit CLAUDE.md (study, data, compute) and fill FILL_ME in config/databases.yaml,
+     workflow/conf/slurm.config and workflow/run_slurm.sh (account, partition, NXF_WORK scratch path)
+  2. Put raw data in data/raw/ (symlinks to your storage are fine), then record checksums:
+       (cd data/raw && find -L . -type f ! -name .gitkeep -exec sha256sum {} +) > data/meta/raw_manifest.sha256
+  3. Pin versions in workflow/envs/*.yml, then lock each (exact builds; see workflow/lib/Env.groovy):
+       conda-lock lock -f workflow/envs/qc.yml -p linux-64 --kind explicit --filename-template 'workflow/envs/qc.{platform}.lock.txt'
+  4. Write docs/analysis_plan.md, commit it, and ask Claude to run the plan-reviewer agent. Then:
+       bash workflow/run_slurm.sh --check      (pre-flight: clean commit, approved plan, tests, stub run)
+       sbatch workflow/run_slurm.sh
+  5. cd "$DIR" && claude
+EOF
+[ "$existing" = 1 ] && echo "(Existing project: move files into the kit layout gradually; hooks enforce rules once config/config.yaml and workflow/ exist.)"
+exit 0

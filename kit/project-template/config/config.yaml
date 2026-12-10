@@ -1,0 +1,123 @@
+# All analysis parameters live here. Nextflow reads this file as its -params-file (params.<key>);
+# scripts receive values from the processes; nothing is hard-coded.
+# Every non-default value needs a comment saying WHY (and a citation if from literature).
+
+project: "<project-name>"
+seed: 20261209                 # global seed; per-step seeds derive from this
+threads: 8
+
+samples: "data/meta/samples.tsv"   # one row per sample; columns: sample_id, run, batch, group, ...
+outdir: "results"                  # pipeline publishDir root (never hand-edited)
+logdir: "logs"                     # per-process logs; Nextflow run records go to logs/nextflow/
+steps: ["amplicon", "micom"]       # pipeline stages main.nf runs (amplicon, micom, controls); drop unused ones
+databases_file: "config/databases.yaml"
+
+# --- First pipeline step: VALIDATE_SAMPLES (scripts/validate_samples.py) -------------------------
+validation:
+  required_columns: ["sample_id", "run", "batch", "group"]
+  id_pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"   # no spaces/slashes: IDs become file names
+  subject_column: null                 # e.g. "mouse_id" for repeated measures; take it from a verified source, not a parsed label
+  subject_label_regex: null            # optional cross-check: regex whose group 1 is the subject ID inside sample_id, e.g. "^(M[0-9]+)[.]" for M07.d14; mismatches FAIL
+  variables_of_interest: ["group"]     # biological variables you will test (add e.g. "sex" if it is a question)
+  nuisance_variables: ["run", "batch"] # technical/housing factors: add extraction_plate, cage, sequencing_lane, ...
+  # Cramer's V between each variable of interest and each nuisance variable.
+  # Kit defaults, not from literature: confirm or change for your lab.
+  # >= fail: effects cannot be separated by design (e.g. all treated samples in one batch).
+  # >= warn: strong imbalance, report it and adjust for the nuisance variable.
+  fail_cramers_v: 0.9
+  warn_cramers_v: 0.5
+  raw_files:                           # every sample must have each file; {sample_id} and {dotted.param} are filled in
+    - "{amplicon.reads_dir}/{sample_id}_R1.fastq.gz"
+    - "{amplicon.reads_dir}/{sample_id}_R2.fastq.gz"
+  orphan_raw_files: "warn"             # raw files with no sample row: warn | fail
+  raw_manifest: "data/meta/raw_manifest.sha256"
+  raw_checksums: "full"                # full | sample | off. 'sample' checks raw_checksum_sample_n files picked with the global seed
+  raw_checksum_sample_n: 20
+  required_databases: []               # databases.yaml keys this project uses; FILL_ME or a sha256 mismatch fails the run
+  max_db_hash_gb: 50                   # larger database files are recorded but not re-hashed each run
+
+# --- QC_GATES (scripts/qc_gates.py): the only place samples are dropped -------------------------
+qc:
+  max_drop_fraction: 0.2               # kit default: fail the run if gates drop >20% of samples (check for a systematic problem); adjust with reason
+  gates:
+    # table = metrics file a step emits (sample_id column); threshold_key points at the SOP value above
+    - {name: "amplicon_min_reads", table: "read_tracking.tsv", column: "nonchim", op: ">=", threshold_key: "amplicon.min_reads", action: "drop"}
+    - {name: "micom_median_coverage", table: "coverage_report.tsv", column: "coverage", op: ">=", threshold_key: "micom.min_coverage", action: "fail", aggregate: "median"}
+
+# --- MOCK_SCORE (scripts/score_mock.py): add "controls" to steps to run ------------------------
+controls:
+  taxon_table: null                    # wide taxon x sample table that includes control samples
+  expected_mock: "data/meta/mock_expected.tsv"   # taxon, rel_abundance (theoretical composition from the vendor sheet)
+  mock_samples: []
+  blank_samples: []
+  detection_threshold: 0.001           # relative abundance above which a taxon counts as detected
+  # The SOPs set no numeric control thresholds yet: null = report only. Set from your lab SOP.
+  max_mock_bray_curtis: null
+  min_mock_recall: null
+  max_blank_read_fraction: null
+  action: "fail"
+
+# --- Known-answer tests for statistics scripts (tests/test_known_answer.py) ---------------------
+known_answer:
+  seed_offset: 1                       # simulations use seed + offset
+  n_taxa: 200
+  n_per_group: 12
+  depth: 20000
+  n_effect: 10
+  fold_change: 4                       # deliberately large: a method that misses this has a bug
+  alpha: 0.05
+  min_recall: 0.5
+  max_null_discoveries: 1
+  commands: {}                         # name: "command with {counts} {metadata} {out}" writing taxon, qvalue
+
+# --- Determinism check (sbatch workflow/run_slurm.sh --determinism) -----------------------------
+determinism:
+  steps: ["amplicon"]                  # stochastic stages to re-run without -resume
+  outputs: ["amplicon/seqtab_nochim.rds", "amplicon/read_tracking.tsv"]   # relative to outdir; compared by sha256
+
+amplicon:
+  reads_dir: "data/raw/16s"        # {sample_id}_R1.fastq.gz / _R2.fastq.gz
+  primers: {fwd: "GTGYCAGCMGCCGCGGTAA", rev: "GGACTACNVGGGTWTCTAAT"}   # 515F/806R, edit for your region
+  amplicon_len_range: [250, 256]   # expected merged length after primer removal (V4)
+  trunc_len:                       # chosen per run from quality profiles; document the plot used
+    RUN01: [230, 160]
+  max_ee: [2, 2]
+  min_reads: 5000                  # samples below this after chimera removal are flagged
+  taxonomy_min_boot: 80
+  decontam_threshold: 0.1          # prevalence method; 0.5 = aggressive
+  prevalence_filter: 0.10          # fraction of samples a taxon must be present in for DA
+  da_rank: "genus"
+  rarefaction: {depth: null, iterations: 100}   # depth chosen from rarefaction curves; alpha diversity only
+  permutations: 999
+
+metagenomics:
+  host_reference: "human_t2t_chm13"   # key into databases.yaml
+  min_nonhost_reads: 1000000
+  dedup: false                        # declared choice; affects HUMAnN abundances
+  humann_norm: "cpm"
+  prevalence_filter: 0.10
+
+metabolomics:
+  blank_ratio: 3
+  min_detect_qc: 0.7
+  min_detect_group: 0.5
+  max_qc_rsd: 0.30
+  conditioning_qcs: 8                 # first N QC injections excluded
+  drift_method: "qc_rlsc"
+  imputation: {mnar: "half_min", mar: "knn"}
+  normalization: "pqn"
+  transform: "log2"
+  scaling_multivariate: "pareto"
+  permutations: 1000
+
+micom:
+  abundance: "results/micom/abundance_genus.tsv"   # input table; replace with the upstream process's output channel once it exists
+  agora2_manifest: "resources/agora2/manifest.csv" # built from databases.yaml:agora2_micom
+  rank: "genus"                       # genus for 16S; species possible for MetaPhlAn
+  min_coverage: 0.6                   # median per-sample matched abundance gate
+  abundance_cutoff: 0.001             # MICOM default is 1e-4; justify your choice
+  medium: "western_diet_gut"          # key into databases.yaml
+  medium_dilution: null               # record if a diet dilution factor is applied
+  tradeoff_grid: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+  tradeoff: null                      # set ONLY after the tradeoff analysis; record criterion
+  strategy: "minimal imports"

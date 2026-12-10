@@ -1,0 +1,53 @@
+# Every reference database used anywhere in the project. Fill in exact versions and sha256.
+# Claude must ask the user rather than guess any FILL_ME value. (sha256sum <file> | cut -d' ' -f1)
+
+databases:
+  silva:
+    name: "SILVA SSU NR99"
+    version: "FILL_ME"            # e.g. 138.2
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  amplicon_classifier:
+    name: "q2 naive Bayes classifier (trained on primer region)"
+    version: "FILL_ME"            # include QIIME 2 + scikit-learn versions used to train
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  human_t2t_chm13:
+    name: "Host index (Bowtie2)"
+    version: "FILL_ME"
+    path: "FILL_ME"
+    sha256: "FILL_ME"              # checksum of the index tarball or .1.bt2
+  metaphlan:
+    name: "MetaPhlAn marker DB"
+    version: "FILL_ME"            # exact index string, e.g. mpa_vJun23_CHOCOPhlAnSGB_202403
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  humann_chocophlan:
+    name: "HUMAnN ChocoPhlAn"
+    version: "FILL_ME"
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  humann_uniref:
+    name: "HUMAnN UniRef90 (diamond)"
+    version: "FILL_ME"
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  agora2_micom:
+    name: "AGORA2 MICOM model database"
+    version: "FILL_ME"            # file name from the MICOM databases Zenodo record, rank, taxonomy source
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  western_diet_gut:
+    name: "MICOM/AGORA diet medium"
+    version: "FILL_ME"
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+  spectral_libraries:
+    name: "MS/MS libraries (GNPS/MassBank/MoNA)"
+    version: "FILL_ME"            # download dates
+    path: "FILL_ME"
+    sha256: "FILL_ME"
+
+solver:
+  name: "FILL_ME"                 # gurobi | cplex | osqp | highs
+  version: "FILL_ME"

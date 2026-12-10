@@ -1,0 +1,7 @@
+# Pin, then lock with conda-lock (see micom.yml). Placeholder versions: replace with yours.
+channels: [conda-forge, bioconda]
+dependencies:
+  - r-base=4.4.1
+  - bioconductor-dada2=1.34.0
+  - bioconductor-decontam=1.26.0
+  - r-yaml=2.3.10
