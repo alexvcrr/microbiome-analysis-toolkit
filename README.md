@@ -17,13 +17,14 @@ anything is shared.
 
 | Concern | Rule | How it is enforced |
 |---|---|---|
-| Raw data integrity | `data/raw/` is read-only; checksums verified every run | permissions + `guard_bash.sh`; `VALIDATE_SAMPLES` checks `raw_manifest.sha256` |
+| Raw data integrity | `data/raw/` is read-only; checksums verified every run | permissions + `guard_bash.sh` (deletes in `data/raw/` always blocked; other deletes need the user's approval); `VALIDATE_SAMPLES` checks `raw_manifest.sha256` |
+| Environment sprawl | Processes run in existing conda envs, chosen up front with the user and registered with what each is used for; nothing is built per process; env updates or new envs need the user's approval | `ENVS` registry in `workflow/lib/Env.groovy`; `scripts/project_envs.py survey` (which existing env has what) and `check` (run by the launcher and lint hook); nf-core modules redirected via `conf/envs.config`; installs raise a permission prompt |
 | Metadata errors & confounding | Sample IDs, subject IDs and the design are validated before any compute | `VALIDATE_SAMPLES`: unique/well-formed IDs, files ↔ rows, subject ID vs label cross-check, Cramér's V between variables of interest and nuisance factors → `design_report.md` |
 | Forking paths | Analysis plan written and approved before results exist; changes logged as dated deviations | `docs/analysis_plan.md` hash checked by the launcher; `plan-reviewer` agent; lint hook flags plan and config changes |
 | Silent sample filtering | Samples are dropped only by declared QC gates | `QC_GATES` (thresholds in config) → `gates.tsv`, `dropped_samples.tsv` |
 | Methods that don't work | Stats scripts must recover a planted effect and stay quiet under the null | `tests/test_known_answer.py` + Dirichlet-multinomial simulator; mock/blank scoring (`MOCK_SCORE`) |
 | Hand-rolled statistics | Use maintained implementations (vegan, skbio, ALDEx2, ANCOM-BC2, lme4, …) | rule 11 in `CLAUDE.md`; lint heuristics for DIY PCoA/permutation tests/FDR; `stats-reviewer` |
-| Reproducibility | Every result maps to a clean commit, pinned envs and databases, and is deterministic | launcher refuses dirty trees; explicit conda lock files; `--determinism` re-run; `PROVENANCE.json` |
+| Reproducibility | Every result maps to a clean commit, pinned envs and databases, and is deterministic | launcher refuses dirty trees; explicit export (`conda list --explicit` + `pip freeze`) of every registered env in `results/envs/`; `--determinism` re-run; `PROVENANCE.json` |
 | Reporting | Numbers in prose come from code; effect sizes with CIs; citations retrieved with a DOI | lint checks on `.qmd`/`.Rmd`, config and plan; `stats-reviewer` |
 | Release | Nothing is shared until reviews and checks pass | `scripts/check_release.py` reads review verdicts, provenance, determinism and QC |
 
@@ -38,7 +39,7 @@ plan ──► plan-reviewer ──► pipeline run (SLURM) ──► stats-revi
 - **plan-reviewer**: design, unit of replication, confounding and method fit, before compute.
 - **stats-reviewer**: an independent biostatistician. It is blinded: it reads plan → QC → config → code → results, and the report's prose last.
 - **replicator**: re-derives the headline results with different implementations and alternative reasonable choices, and classifies each as robust, fragile or not replicated.
-- **repro-auditor**: can someone else regenerate these results from raw data, config, locked envs and pinned databases at this commit?
+- **repro-auditor**: can someone else regenerate these results from raw data, config, recorded envs and pinned databases at this commit?
 
 Each reviewer writes `reviews/YYYY-MM-DD-<agent>.md` with a `Verdict:` and `Commit:` line, which the release gate reads.
 
@@ -58,10 +59,10 @@ kit/
   new-project.sh           scaffolds an analysis project (installed as `claude-new-project`)
   install_external_skills.sh   commit-pinned community skills (reference only; SOPs take precedence)
   project-template/
-    workflow/              Nextflow DSL2: main.nf, modules/local/*.nf, conf/{base,slurm}.config,
-                           lib/Env.groovy (lock-file-aware conda), run_slurm.sh (pre-flight + launch)
+    workflow/              Nextflow DSL2: main.nf, modules/local/*.nf, conf/{base,slurm,envs}.config,
+                           lib/Env.groovy (registry of existing conda envs), run_slurm.sh (pre-flight + launch)
     scripts/               validate_samples.py, qc_gates.py, score_mock.py, check_release.py,
-                           plan_hash.py, write_provenance.py, compare_outputs.py, ...
+                           plan_hash.py, write_provenance.py, project_envs.py, compare_outputs.py, ...
     tests/                 unit tests, known-answer harness, pipeline stub test
     config/                config.yaml (every parameter, with justification), databases.yaml (versions + sha256)
     docs/analysis_plan.md  pre-registration template
@@ -79,8 +80,9 @@ bash workflow/run_slurm.sh --check   # pre-flight: clean commit, approved plan, 
 sbatch workflow/run_slurm.sh
 ```
 
-Requirements: Nextflow ≥ 24.10, conda/mamba (plus `conda-lock` to lock envs), SLURM, Python ≥ 3.10 with
-pandas, scipy, pyyaml and pytest for the tests.
+Requirements: Nextflow ≥ 24.10, conda with the envs your analyses need already created (envs are found under
+`$CONDA_ENVS_ROOT`, else the `envs/` dir of `$CONDA_EXE`'s conda), SLURM, Python ≥ 3.10 with pandas, scipy,
+pyyaml and pytest for the tests.
 
 ## Testing
 

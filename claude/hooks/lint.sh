@@ -36,7 +36,13 @@ handrolled() { # $1 = py | r | both
 }
 
 case "$f" in
-  *.nf|*/nextflow.config|*/conf/*.config)
+  *.nf|*/nextflow.config|*/conf/*.config|*/lib/Env.groovy)
+    # Env registry: every process in a registered existing env, none built (lab rule 2). "not set" is normal at setup.
+    if [ "$kit" = 1 ] && [ -f scripts/project_envs.py ]; then
+      envout=$(python3 scripts/project_envs.py check 2>&1 | grep '^ERROR' | grep -v 'is not set' | head -n 6)
+      [ -n "$envout" ] && problems+="conda envs (python3 scripts/project_envs.py check; lab rule 2):\n$envout\n"
+    fi
+    case "$f" in *.groovy) [ -n "$problems" ] && { printf "Lint check after editing %s:\n%b" "$f" "$problems" >&2; exit 2; }; exit 0;; esac
     # nextflow lint exists from 25.04; the 24.10 module lacks it, so the grep checks below are the baseline.
     if command -v nextflow >/dev/null 2>&1 && nextflow lint -h >/dev/null 2>&1; then
       out=$(timeout 45 nextflow lint "$f" 2>&1) || problems+="nextflow lint:\n$(printf '%s' "$out" | tail -n 25)\n"
@@ -98,10 +104,9 @@ case "$f" in
       rm -f /tmp/yamlerr.$$
     fi
     [ "$kit" = 1 ] && case "${f#"$PWD"/}" in
-      workflow/envs/*.yml)
-        unpinned=$(grep -nE '^\s*-\s*[A-Za-z0-9_.-]+\s*$' "$f" | head -n 5)
-        [ -n "$unpinned" ] && problems+="$f has unpinned dependencies; pin versions (pkg=1.2.3):\n$unpinned\n"
-        problems+="$f changed: re-lock it (exact builds, used automatically by Env.conda):\n  conda-lock lock -f $f -p linux-64 --kind explicit --filename-template '${f%.yml}.{platform}.lock.txt'\n";;
+      workflow/envs/*.yml|workflow/envs/*.yaml|*environment.yml|*environment.yaml)
+        # Lab rule 2: processes run in EXISTING envs registered in workflow/lib/Env.groovy; nothing is built.
+        problems+="$f is an env spec. Processes don't build envs (lab rule 2): use an existing env registered in ENVS in workflow/lib/Env.groovy (survey: python3 scripts/project_envs.py survey --needs ...). If no existing env fits, stop and ask the user before updating one or creating a new one. Remove this file unless the user asked for it.\n";;
       config/config.yaml)
         out=$(python3 "$HOME/.claude/hooks/lint_science.py" config config/config.yaml 2>&1)
         [ -n "$out" ] && problems+="config/config.yaml:\n$out\n";;

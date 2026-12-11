@@ -4,7 +4,7 @@
 process QC_GATES {
     tag "gates"
     label 'process_low'
-    conda Env.conda(projectDir, 'qc')
+    conda Env.project()
     publishDir "${params.outdir}/qc", mode: 'copy', pattern: '*.tsv'
     publishDir "${params.logdir}/qc", mode: 'copy', pattern: '*.log'
 
@@ -40,7 +40,7 @@ process QC_GATES {
 process MOCK_SCORE {
     tag "controls"
     label 'process_low'
-    conda Env.conda(projectDir, 'qc')
+    conda Env.project()
     publishDir "${params.outdir}/qc", mode: 'copy', pattern: '*.tsv'
     publishDir "${params.logdir}/qc", mode: 'copy', pattern: '*.log'
 

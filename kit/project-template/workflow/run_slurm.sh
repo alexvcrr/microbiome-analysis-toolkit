@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch the pipeline on SLURM, from the project root:
-#   bash workflow/run_slurm.sh --check            pre-flight checks only, on the login node (fast)
+#   bash workflow/run_slurm.sh --check            pre-flight checks only, in the interactive shell (fast)
 #   sbatch workflow/run_slurm.sh [nextflow args]  real run: pre-flight checks, pipeline, PROVENANCE.json
 #   sbatch workflow/run_slurm.sh --determinism    re-run determinism.steps without -resume, compare with results/
 #   --allow-dirty                                 launch from uncommitted code (results are marked dirty and
@@ -56,6 +56,14 @@ echo "ok   analysis plan approved"
 # 3. Infrastructure placeholders.
 if [ "$MODE" != check ] || [ -n "${SLURM_JOB_ID:-}" ]; then
   grep -q FILL_ME workflow/conf/slurm.config && fail "FILL_ME in workflow/conf/slurm.config (account/partition)"
+fi
+# Conda envs: every process in a registered EXISTING env (workflow/lib/Env.groovy ENVS); nothing gets built.
+if python3 scripts/project_envs.py check; then
+  echo "ok   conda envs (existing, registered)"
+elif [ "$MODE" = check ] && [ -z "${SLURM_JOB_ID:-}" ]; then
+  echo "WARN conda envs not ready (see above; needed for real runs)"
+else
+  fail "conda envs: fix the errors above. Use existing envs only; ask the user before choosing, updating or creating one"
 fi
 export NXF_WORK="${NXF_WORK:-FILL_ME}"
 case "$NXF_WORK" in *FILL_ME*) [ "$MODE" = check ] && echo "WARN NXF_WORK not set (needed for real runs)" || fail "set NXF_WORK (scratch path) in workflow/run_slurm.sh or the environment";; esac

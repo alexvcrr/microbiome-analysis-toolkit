@@ -177,3 +177,42 @@ def test_validate_unquoted_off_means_off(tmp_path):
     run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
     v = pd.read_csv(p / "sample_validation.tsv", sep="	").set_index("check")
     assert v.loc["raw_checksums", "status"] == "WARN"
+
+
+def env_project(tmp, envs, modules, overrides=""):
+    """Fake project + fake conda envs root for scripts/project_envs.py check."""
+    import os
+    root = tmp / "conda_envs"
+    for name in ("alpha", "beta"):
+        (root / name / "conda-meta").mkdir(parents=True)
+    (tmp / "workflow/lib").mkdir(parents=True)
+    (tmp / "workflow/conf").mkdir(parents=True)
+    entries = "\n".join(f"        {k}: [env: '{e}', used_for: '{u}']," for k, (e, u) in envs.items())
+    (tmp / "workflow/lib/Env.groovy").write_text(f"class Env {{\n    static final Map ENVS = [\n{entries}\n    ]\n}}\n")
+    (tmp / "workflow/conf/envs.config").write_text(f"process {{\n{overrides}\n}}\n")
+    for i, (name, conda) in enumerate(modules.items()):
+        (tmp / f"workflow/m{i}.nf").write_text(f"process {name} {{\n    label 'low'\n    conda {conda}\n    input:\n    path x\n}}\n")
+    env = dict(os.environ, CONDA_ENVS_ROOT=str(root))
+    env.pop("NXF_PROJECT_ENV", None)
+    return subprocess.run([sys.executable, str(SCRIPTS / "project_envs.py"), "check"], capture_output=True, text=True, cwd=tmp, env=env)
+
+
+def test_project_envs_check_passes_registered_envs(tmp_path):
+    r = env_project(tmp_path, {"project": ("alpha", "everything"), "r": ("beta", "DADA2")},
+                    {"A": "Env.project()", "B": "Env.of('r')", "FASTQC": '"${moduleDir}/environment.yml"'},
+                    "    withName: 'FASTQC' { conda = \"${ENVS_ROOT}/alpha\" }")
+    assert r.returncode == 0, r.stdout
+    assert "A, FASTQC" in r.stdout and "B" in r.stdout
+
+
+@pytest.mark.parametrize("envs,modules,overrides,expect", [
+    ({"project": ("FILL_ME", "x")}, {"A": "Env.project()"}, "", "not set"),
+    ({"project": ("gamma", "x")}, {"A": "Env.project()"}, "", "no conda env at"),
+    ({"project": ("alpha", "x")}, {"A": "Env.of('stats')"}, "", "not in ENVS"),
+    ({"project": ("alpha", "x")}, {"A": "'envs/a.yml'"}, "", "build an env"),
+    ({"project": ("alpha", "x")}, {"A": "'bioconda::fastqc=0.12.1'"}, "", "build an env"),
+    ({"project": ("alpha", "x")}, {"A": "Env.project()"}, "    withName: 'A' { conda = \"${ENVS_ROOT}/beta\" }", "not in ENVS"),
+])
+def test_project_envs_check_fails(tmp_path, envs, modules, overrides, expect):
+    r = env_project(tmp_path, envs, modules, overrides)
+    assert r.returncode == 1 and expect in r.stdout, r.stdout

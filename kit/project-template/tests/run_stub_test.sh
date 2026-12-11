@@ -22,7 +22,7 @@ python3 scripts/make_params.py config/config.yaml "$T/params.yaml" \
   "micom.agora2_manifest=$T/fixtures/manifest.csv" "controls.taxon_table=$T/fixtures/taxa.tsv" \
   "controls.expected_mock=$T/fixtures/mock_expected.tsv" 'steps=["amplicon","micom","controls"]'
 
-NXF_ANSI_LOG=false nextflow -q run workflow/main.nf -params-file "$T/params.yaml" -profile test -stub-run \
+NXF_STUB_NO_ENV=1 NXF_ANSI_LOG=false nextflow -q run workflow/main.nf -params-file "$T/params.yaml" -profile test -stub-run \
   --outdir "$T/results" --logdir "$T/logs"
 
 for f in qc/samples.validated.tsv qc/gates.tsv qc/passing_samples.tsv amplicon/read_tracking.tsv micom/coverage_report.tsv qc/controls_report.tsv; do
