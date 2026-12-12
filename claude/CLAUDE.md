@@ -12,7 +12,8 @@ data/meta/  Sample metadata; sample_id is the join key everywhere.
 config/     config.yaml (all parameters + seeds), databases.yaml (versions, paths, sha256).
 workflow/   Nextflow (DSL2): main.nf, nextflow.config, modules/local/*.nf (+ modules/nf-core/),
             conf/base.config (resources/retries by label), conf/slurm.config,
-            lib/Env.groovy (registry of the existing conda envs used), run_slurm.sh (SLURM launcher).
+            conf/envs.config (nf-core env overrides), lib/Env.groovy (ENVS: registry of the existing
+            conda envs used, and what each is for), run_slurm.sh (SLURM launcher).
 scripts/    Code called BY the workflow. No hard-coded paths or thresholds.
 results/    Workflow output only (publishDir). Never hand-edited. Regenerable from raw + config.
 reports/    Notebooks / Quarto that READ results/.
