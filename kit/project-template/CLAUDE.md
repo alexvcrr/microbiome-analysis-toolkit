@@ -19,5 +19,14 @@
 - SLURM account: <...>, partition: <...> (also in workflow/conf/slurm.config and workflow/run_slurm.sh); scratch for NXF_WORK: <...>
 - MICOM solver: <gurobi | cplex | osqp | highs> <version>, license: <path or n/a>
 
+## Environments (existing conda envs only; agreed with the owner)
+Chosen at setup from `python3 scripts/project_envs.py survey ...`; registered in `ENVS` in
+workflow/lib/Env.groovy. Regenerate this table with `python3 scripts/project_envs.py check --markdown`.
+Updating an env or creating a new one: ask the owner first.
+
+| Env key | Conda env | Used for | Processes |
+|---|---|---|---|
+| project | `<name>` | <all analyses unless listed below> | <...> |
+
 ## Project-specific decisions (append as you go, with date and reason)
 - <YYYY-MM-DD>: <decision>, because <reason / citation>

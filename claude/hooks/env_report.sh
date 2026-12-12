@@ -48,6 +48,13 @@ if command -v python3 >/dev/null 2>&1; then
   [ -n "$micom" ] && echo "- $micom"
 fi
 
+if [ -f scripts/project_envs.py ] && grep -qs 'ENVS' workflow/lib/Env.groovy; then
+  echo "- project conda envs (existing only; registry in workflow/lib/Env.groovy; changing or creating an env needs the user's OK):"
+  timeout 10 python3 scripts/project_envs.py check 2>&1 | sed -n '2,$p' | head -n 14 | sed 's/^/  /'
+elif [ -f workflow/lib/Env.groovy ] && ! grep -qs 'ENVS' workflow/lib/Env.groovy; then
+  echo "- conda envs: LEGACY setup (no ENVS registry). Do not add or re-lock workflow/envs/*.yml; use existing envs and ask the user before any env change."
+fi
+
 if [ -f config/databases.yaml ]; then
   echo "- pinned databases (config/databases.yaml):"
   python3 - <<'PY' 2>/dev/null || grep -E '^\s*version:' config/databases.yaml | head -n 12

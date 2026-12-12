@@ -81,8 +81,10 @@ Next steps:
      workflow/conf/slurm.config and workflow/run_slurm.sh (account, partition, NXF_WORK scratch path)
   2. Put raw data in data/raw/ (symlinks to your storage are fine), then record checksums:
        (cd data/raw && find -L . -type f ! -name .gitkeep -exec sha256sum {} +) > data/meta/raw_manifest.sha256
-  3. Pin versions in workflow/envs/*.yml, then lock each (exact builds; see workflow/lib/Env.groovy):
-       conda-lock lock -f workflow/envs/qc.yml -p linux-64 --kind explicit --filename-template 'workflow/envs/qc.{platform}.lock.txt'
+  3. Pick the project's EXISTING conda env(s) with Claude: it surveys them
+       (python3 scripts/project_envs.py survey --needs <pkgs> --r <R pkgs>)
+     and proposes which env runs which analysis; you agree. They go in ENVS in workflow/lib/Env.groovy
+     and the CLAUDE.md "Environments" table. Nothing is built per process; see workflow/envs/README.md.
   4. Write docs/analysis_plan.md, commit it, and ask Claude to run the plan-reviewer agent. Then:
        bash workflow/run_slurm.sh --check      (pre-flight: clean commit, approved plan, tests, stub run)
        sbatch workflow/run_slurm.sh

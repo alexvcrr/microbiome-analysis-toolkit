@@ -14,12 +14,7 @@
   "switchModelsOnFlag": true,
   "permissions": {
     "deny": [
-      "Bash(conda install:*)",
       "Bash(git push --force:*)",
-      "Bash(mamba install:*)",
-      "Bash(pip install:*)",
-      "Bash(pip3 install:*)",
-      "Bash(rm -rf:*)",
       "Bash(sudo:*)",
       "Edit(**/*.lock.yml)",
       "Edit(data/raw/**)",
@@ -30,11 +25,31 @@
       "Write(results/**)"
     ],
     "ask": [
+      "Bash(conda create:*)",
+      "Bash(conda env create:*)",
+      "Bash(conda env remove:*)",
+      "Bash(conda env update:*)",
+      "Bash(conda install:*)",
+      "Bash(conda remove:*)",
+      "Bash(conda update:*)",
+      "Bash(git clean:*)",
       "Bash(git push:*)",
+      "Bash(mamba create:*)",
+      "Bash(mamba install:*)",
+      "Bash(mamba remove:*)",
+      "Bash(mamba update:*)",
+      "Bash(nextflow clean:*)",
+      "Bash(pip install:*)",
+      "Bash(pip uninstall:*)",
+      "Bash(pip3 install:*)",
+      "Bash(python -m pip install:*)",
+      "Bash(python3 -m pip install:*)",
+      "Bash(rm:*)",
+      "Bash(rmdir:*)",
       "Bash(sbatch:*)",
       "Bash(scancel:*)",
       "Bash(snakemake:*)",
-      "Bash(nextflow clean:*)"
+      "Bash(unlink:*)"
     ]
   },
   "env": {

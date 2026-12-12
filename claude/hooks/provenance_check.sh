@@ -20,18 +20,16 @@ if [ -d results ]; then
   [ -n "$newer" ] && issues+="- results/ has files newer than results/PROVENANCE.json (e.g. $(echo $newer | cut -c1-200)). Run: python scripts/write_provenance.py\n"
 fi
 
-# 2) Environment specs edited without re-locking
-for env in workflow/envs/*.yml; do
-  [ -e "$env" ] || continue
-  case "$env" in *.lock.yml) continue;; esac
-  lock="${env%.yml}.linux-64.lock.txt"
-  relock="conda-lock lock -f $env -p linux-64 --kind explicit --filename-template '${env%.yml}.{platform}.lock.txt'"
-  if [ -f "$lock" ] && [ "$env" -nt "$lock" ]; then
-    issues+="- $env changed after $lock was made (Env.conda would use the stale lock). Re-lock: $relock\n"
-  elif [ ! -f "$lock" ] && [ -n "$(find results -type f ! -name '.gitkeep' ! -name 'PROVENANCE.json' 2>/dev/null | head -n1)" ]; then
-    issues+="- results exist but $lock is missing (env re-solved at build time, not exactly reproducible). Lock it: $relock\n"
-  fi
-done
+# 2) Conda envs (lab rule 2): processes use EXISTING envs registered in workflow/lib/Env.groovy; none built.
+if grep -qs 'ENVS' workflow/lib/Env.groovy && [ -f scripts/project_envs.py ]; then
+  enverr=$(python3 scripts/project_envs.py check 2>&1 | grep '^ERROR' | grep -v 'is not set' | head -n 5)
+  [ -n "$enverr" ] && issues+="- conda env registry problems (python3 scripts/project_envs.py check):\n$enverr\n"
+fi
+# Env spec files created or edited this session (any project, including legacy ones that still build envs).
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  specs=$(git status --porcelain -- 'workflow/envs/*.yml' 'workflow/envs/*.yaml' 'workflow/**/environment.yml' 2>/dev/null | awk '{print $2}' | head -n 5)
+  [ -n "$specs" ] && issues+="- env spec file(s) created/changed: $(echo $specs). Processes should use existing envs (lab rule 2). Unless the user asked for this, revert it and propose an existing env; any env update or new env needs the user's agreement first.\n"
+fi
 
 # 2b) A report written from results that no stats review has seen yet (review workflow, CLAUDE.md)
 if [ -f results/PROVENANCE.json ] && [ -d reports ]; then

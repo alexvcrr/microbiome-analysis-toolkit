@@ -1,6 +1,6 @@
 #!/usr/bin/env nextflow
 /*
- * Skeleton pipeline. Every process has: label (resources), conda env (Env.conda: lock file if present),
+ * Skeleton pipeline. Every process has: label (resources), conda env (Env.project() / Env.of(key): existing envs registered in workflow/lib/Env.groovy),
  * publishDir under params.outdir / params.logdir, a stub block, and params from config/config.yaml.
  *
  *   VALIDATE_SAMPLES -> step processes (amplicon, micom, ...) -> QC_GATES (+ MOCK_SCORE)

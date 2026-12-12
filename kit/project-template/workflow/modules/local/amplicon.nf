@@ -4,7 +4,7 @@
 process DADA2_DENOISE {
     tag "all_samples"
     label 'process_medium'
-    conda Env.conda(projectDir, 'dada2')
+    conda Env.project()
     publishDir "${params.outdir}/amplicon", mode: 'copy', pattern: '*.{rds,tsv}'
     publishDir "${params.logdir}/amplicon", mode: 'copy', pattern: '*.log'
 

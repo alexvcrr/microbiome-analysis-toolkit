@@ -4,7 +4,7 @@
 process VALIDATE_SAMPLES {
     tag "metadata"
     label 'process_low'
-    conda Env.conda(projectDir, 'qc')
+    conda Env.project()
     cache false      // re-verify raw data and database checksums on every run
     publishDir "${params.outdir}/qc", mode: 'copy', pattern: '*.{tsv,md}'
     publishDir "${params.logdir}/qc", mode: 'copy', pattern: '*.log'
