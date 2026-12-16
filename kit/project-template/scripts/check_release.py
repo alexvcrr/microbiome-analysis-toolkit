@@ -51,6 +51,46 @@ def same(a: str | None, b: str | None) -> bool:
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
+def databases_status(db: Path) -> tuple[str, str]:
+    """Is every database pinned? Reads parsed VALUES, never the file text.
+
+    config/databases.yaml documents the convention in its header comments ("ask rather than guess
+    any FILL_ME value"), and a raw substring test over the file matched that prose, reporting a
+    fully pinned file as unpinned. A FILL_ME in a real value, at any depth, still fails; so does a
+    file that will not parse.
+    """
+    if not db.exists():
+        return "PASS", "pinned"
+
+    def values(o):
+        if isinstance(o, dict):
+            for v in o.values():
+                yield from values(v)
+        elif isinstance(o, (list, tuple)):
+            for v in o:
+                yield from values(v)
+        else:
+            yield o
+
+    text = db.read_text()
+    try:
+        import yaml
+    except ImportError:          # no hard dependency: fall back to scanning with comments stripped
+        stripped = "\n".join(re.sub(r"(?<!['\"])#.*$", "", l) for l in text.splitlines())
+        unpinned = ["FILL_ME"] if "FILL_ME" in stripped else []
+        if unpinned:
+            return "FAIL", "FILL_ME present (text scan; PyYAML not available)"
+        return "PASS", "pinned (text scan; PyYAML not available)"
+    try:
+        loaded = yaml.safe_load(text) or {}
+    except yaml.YAMLError as e:
+        return "FAIL", f"{db} does not parse: {str(e)[:120]}"
+    unpinned = sorted({v for v in values(loaded) if isinstance(v, str) and "FILL_ME" in v})
+    if unpinned:
+        return "FAIL", f"FILL_ME in {len(unpinned)} value(s): {unpinned[:3]}"
+    return "PASS", "pinned"
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--waive", action="append", default=[], metavar='CHECK="reason"')
@@ -123,7 +163,8 @@ def main() -> int:
         add("qc", "FAIL" if fails else "PASS", f"failed gates: {fails}" if fails else "gates.tsv + design_report.md present")
 
     db = Path("config/databases.yaml")
-    add("databases", "FAIL" if db.exists() and "FILL_ME" in db.read_text() else "PASS", "FILL_ME present" if db.exists() and "FILL_ME" in db.read_text() else "pinned")
+    status, detail = databases_status(db)
+    add("databases", status, detail)
 
     reports = [str(p) for p in Path("reports").rglob("*") if p.suffix.lower() in {".qmd", ".rmd"}]
     if reports:

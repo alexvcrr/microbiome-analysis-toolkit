@@ -216,3 +216,37 @@ def test_project_envs_check_passes_registered_envs(tmp_path):
 def test_project_envs_check_fails(tmp_path, envs, modules, overrides, expect):
     r = env_project(tmp_path, envs, modules, overrides)
     assert r.returncode == 1 and expect in r.stdout, r.stdout
+
+
+def test_check_release_databases_ignores_comments(tmp_path):
+    """The databases gate reads parsed VALUES, not file text.
+
+    config/databases.yaml documents the convention in its header ("ask rather than guess any
+    FILL_ME value"), and a raw substring test matched that prose, marking a fully pinned file as
+    unpinned. A FILL_ME in a real value, at any depth, must still fail.
+    """
+    import importlib.util
+    import textwrap
+
+    spec = importlib.util.spec_from_file_location("check_release", SCRIPTS / "check_release.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    db = tmp_path / "databases.yaml"
+    pinned = textwrap.dedent("""\
+        # Claude must ask the user rather than guess any FILL_ME value (lab rule 4).
+        # FILL_ME = not yet known.
+        databases:
+          dbcan: {version: "v5", sha256: "abc123"}
+        """)
+    db.write_text(pinned)
+    assert mod.databases_status(db)[0] == "PASS"          # comments must not trip it
+
+    db.write_text(pinned + '  nested: {inner: {version: "FILL_ME"}}\n')
+    assert mod.databases_status(db)[0] == "FAIL"          # a real value, nested, must
+
+    # The no-PyYAML fallback scans text with comments stripped, so it cannot judge parseability.
+    # The launcher runs these tests on a Python that has PyYAML, which is where this matters.
+    if importlib.util.find_spec("yaml") is not None:
+        db.write_text("databases: [unclosed\n")
+        assert mod.databases_status(db)[0] == "FAIL"      # unparseable is not a pass
