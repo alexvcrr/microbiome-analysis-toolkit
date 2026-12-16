@@ -35,6 +35,24 @@ handrolled() { # $1 = py | r | both
   return 0
 }
 
+# Two defaults that silently change a p-value or double-correct. Both bit real analyses.
+inference_defaults() {   # $1 = file
+  local g="$1" h
+  # statsmodels robust covariance reports z-based p-values unless use_t=True; R's lmtest::coeftest on
+  # lm uses t with the residual df. At small n the two differ by an order of magnitude: measured on a
+  # kit project at n=38, p=3.0e-6 (z) against p=6.4e-5 (t) for the same fit -- enough to move a BH call.
+  h=$(grep -nE "cov_type\s*=\s*['\"]HC[0-3]['\"]" "$g" | head -n 5)
+  if [ -n "$h" ] && ! grep -qE "use_t\s*=\s*True" "$g"; then
+    problems+="$g fits with cov_type='HC*' but never sets use_t=True, so statsmodels reports z-based p-values while R's coeftest on lm uses t with the residual df (at small n these differ ~10x):\n$h\nPass use_t=True, or say in a comment why the normal approximation is right here.\n"
+  fi
+  # emmeans::contrast(method="trt.vs.ctrl") applies a Dunnett adjustment by default. Following it with
+  # BH corrects twice; the plan's family is the BH one.
+  h=$(grep -nE "trt\.vs\.ctrl" "$g" | head -n 5)
+  if [ -n "$h" ] && ! grep -qE "adjust\s*=" "$g"; then
+    problems+="$g uses emmeans trt.vs.ctrl without an explicit adjust=, which applies Dunnett by default; if BH follows, the tests are corrected twice:\n$h\nPass adjust=\"none\" when you correct afterwards, or adjust=\"dunnett\" deliberately.\n"
+  fi
+}
+
 case "$f" in
   *.nf|*/nextflow.config|*/conf/*.config|*/lib/Env.groovy)
     # Env registry: every process in a registered existing env, none built (lab rule 2). "not set" is normal at setup.
@@ -83,10 +101,12 @@ case "$f" in
       problems+="hard-coded absolute path(s) in $f — read paths from config/config.yaml instead:\n$(grep -nE "['\"](/home|/scratch|/data|/mnt|/Users)/" "$f" | head -n 5)\n"
     fi
     handrolled py
+    inference_defaults "$f"
     ;;
   *.R|*.r|*.Rmd|*.qmd)
     [ "$kit" = 1 ] || exit 0
     case "$f" in *.qmd|*.Rmd) handrolled both;; *) handrolled r;; esac   # notebooks can mix R and Python chunks
+    inference_defaults "$f"
     # rule 16: numbers in report prose come from inline code
     case "$f" in *.qmd|*.Rmd)
       if [ -f scripts/check_report_numbers.py ]; then

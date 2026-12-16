@@ -10,6 +10,22 @@ cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 
 issues=""
 
+# 0) A pipeline run in flight writes into results/ continuously, so checks 1 and 3 below would fire on
+#    every turn and ask for a provenance record mid-run. Writing one then is actively wrong: it stamps a
+#    commit against half-written outputs of a run that may still fail. Stay quiet until the run ends.
+#    The launcher is the only thing that writes PROVENANCE.json, and it does so after the run succeeds.
+run_in_flight=""
+if [ -f .nextflow.pid ] && kill -0 "$(cat .nextflow.pid 2>/dev/null)" 2>/dev/null; then
+  run_in_flight="a Nextflow process (.nextflow.pid)"
+elif command -v squeue >/dev/null 2>&1; then
+  # A SLURM job of this user whose working directory is this project: the kit's run_slurm.sh head job.
+  here=$(pwd -P)
+  if squeue -h -u "$(id -un)" -o '%Z' 2>/dev/null | grep -qxF "$here"; then
+    run_in_flight="a SLURM job launched from this project"
+  fi
+fi
+if [ -n "$run_in_flight" ]; then exit 0; fi
+
 # 1) Results newer than the provenance record
 if [ -d results ]; then
   if [ -f results/PROVENANCE.json ]; then
@@ -41,7 +57,7 @@ if [ -f results/PROVENANCE.json ] && [ -d reports ]; then
 fi
 
 # 3) Unpinned databases
-if [ -f config/databases.yaml ] && grep -q 'FILL_ME' config/databases.yaml; then
+if [ -f config/databases.yaml ] && sed -E 's/(^|[[:space:]])#.*$//' config/databases.yaml | grep -q 'FILL_ME'; then
   if [ -d results ] && [ -n "$(find results -type f ! -name '.gitkeep' 2>/dev/null | head -n1)" ]; then
     issues+="- config/databases.yaml still has FILL_ME entries but results exist. Ask the user for the exact versions/checksums.\n"
   fi

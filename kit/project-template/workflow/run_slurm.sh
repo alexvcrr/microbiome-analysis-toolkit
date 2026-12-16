@@ -79,7 +79,21 @@ if python3 -c "import pandas, scipy, pytest" 2>/dev/null; then
 else
   echo "WARN pandas/scipy/pytest not importable by python3 here: script unit tests skipped"
 fi
+# Capture the newest trace from a REAL run before the stub test writes one of its own: a stub run
+# emits token outputs, so its staging says nothing about whether a notebook's inputs are wired.
+last_real_trace=$(ls -t logs/nextflow/trace_*.tsv 2>/dev/null | head -n 1)
+
 bash tests/run_stub_test.sh || fail "stub test failed"
+
+# Inputs a notebook asks for by name but that nothing stages to it: the pipeline would run until it
+# reaches that notebook and then die there. A warning, not a gate -- an input wired since the last
+# run is reported until that run happens (see scripts/check_staged_inputs.py).
+if [ -f scripts/check_staged_inputs.py ] && [ -n "$last_real_trace" ]; then
+  python3 scripts/check_staged_inputs.py --trace "$last_real_trace" --quiet || {
+    echo "WARN notebook inputs above were not staged in the last real run ($last_real_trace)."
+    echo "WARN If you wired them since, ignore this; otherwise the run will fail when it reaches them."
+  }
+fi
 echo "== pre-flight passed =="
 [ "$MODE" = check ] && exit 0
 
