@@ -2,7 +2,7 @@ process MICOM_COVERAGE {
     // QC gate: how much of each sample's abundance maps to AGORA2 models.
     tag "${params.micom.rank}"
     label 'process_low'
-    conda Env.conda(projectDir, 'micom')
+    conda Env.project()
     publishDir "${params.outdir}/micom", mode: 'copy', pattern: '*.tsv'
     publishDir "${params.logdir}/micom", mode: 'copy', pattern: '*.log'
 

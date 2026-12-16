@@ -10,6 +10,22 @@ cd "${CLAUDE_PROJECT_DIR:-.}" || exit 0
 
 issues=""
 
+# 0) A pipeline run in flight writes into results/ continuously, so checks 1 and 3 below would fire on
+#    every turn and ask for a provenance record mid-run. Writing one then is actively wrong: it stamps a
+#    commit against half-written outputs of a run that may still fail. Stay quiet until the run ends.
+#    The launcher is the only thing that writes PROVENANCE.json, and it does so after the run succeeds.
+run_in_flight=""
+if [ -f .nextflow.pid ] && kill -0 "$(cat .nextflow.pid 2>/dev/null)" 2>/dev/null; then
+  run_in_flight="a Nextflow process (.nextflow.pid)"
+elif command -v squeue >/dev/null 2>&1; then
+  # A SLURM job of this user whose working directory is this project: the kit's run_slurm.sh head job.
+  here=$(pwd -P)
+  if squeue -h -u "$(id -un)" -o '%Z' 2>/dev/null | grep -qxF "$here"; then
+    run_in_flight="a SLURM job launched from this project"
+  fi
+fi
+if [ -n "$run_in_flight" ]; then exit 0; fi
+
 # 1) Results newer than the provenance record
 if [ -d results ]; then
   if [ -f results/PROVENANCE.json ]; then
@@ -20,18 +36,16 @@ if [ -d results ]; then
   [ -n "$newer" ] && issues+="- results/ has files newer than results/PROVENANCE.json (e.g. $(echo $newer | cut -c1-200)). Run: python scripts/write_provenance.py\n"
 fi
 
-# 2) Environment specs edited without re-locking
-for env in workflow/envs/*.yml; do
-  [ -e "$env" ] || continue
-  case "$env" in *.lock.yml) continue;; esac
-  lock="${env%.yml}.linux-64.lock.txt"
-  relock="conda-lock lock -f $env -p linux-64 --kind explicit --filename-template '${env%.yml}.{platform}.lock.txt'"
-  if [ -f "$lock" ] && [ "$env" -nt "$lock" ]; then
-    issues+="- $env changed after $lock was made (Env.conda would use the stale lock). Re-lock: $relock\n"
-  elif [ ! -f "$lock" ] && [ -n "$(find results -type f ! -name '.gitkeep' ! -name 'PROVENANCE.json' 2>/dev/null | head -n1)" ]; then
-    issues+="- results exist but $lock is missing (env re-solved at build time, not exactly reproducible). Lock it: $relock\n"
-  fi
-done
+# 2) Conda envs (lab rule 2): processes use EXISTING envs registered in workflow/lib/Env.groovy; none built.
+if grep -qs 'ENVS' workflow/lib/Env.groovy && [ -f scripts/project_envs.py ]; then
+  enverr=$(python3 scripts/project_envs.py check 2>&1 | grep '^ERROR' | grep -v 'is not set' | head -n 5)
+  [ -n "$enverr" ] && issues+="- conda env registry problems (python3 scripts/project_envs.py check):\n$enverr\n"
+fi
+# Env spec files created or edited this session (any project, including legacy ones that still build envs).
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  specs=$(git status --porcelain -- 'workflow/envs/*.yml' 'workflow/envs/*.yaml' 'workflow/**/environment.yml' 2>/dev/null | awk '{print $2}' | head -n 5)
+  [ -n "$specs" ] && issues+="- env spec file(s) created/changed: $(echo $specs). Processes should use existing envs (lab rule 2). Unless the user asked for this, revert it and propose an existing env; any env update or new env needs the user's agreement first.\n"
+fi
 
 # 2b) A report written from results that no stats review has seen yet (review workflow, CLAUDE.md)
 if [ -f results/PROVENANCE.json ] && [ -d reports ]; then
@@ -43,7 +57,7 @@ if [ -f results/PROVENANCE.json ] && [ -d reports ]; then
 fi
 
 # 3) Unpinned databases
-if [ -f config/databases.yaml ] && grep -q 'FILL_ME' config/databases.yaml; then
+if [ -f config/databases.yaml ] && sed -E 's/(^|[[:space:]])#.*$//' config/databases.yaml | grep -q 'FILL_ME'; then
   if [ -d results ] && [ -n "$(find results -type f ! -name '.gitkeep' 2>/dev/null | head -n1)" ]; then
     issues+="- config/databases.yaml still has FILL_ME entries but results exist. Ask the user for the exact versions/checksums.\n"
   fi

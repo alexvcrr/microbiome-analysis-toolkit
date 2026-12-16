@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Launch the pipeline on SLURM, from the project root:
-#   bash workflow/run_slurm.sh --check            pre-flight checks only, on the login node (fast)
+#   bash workflow/run_slurm.sh --check            pre-flight checks only, in the interactive shell (fast)
 #   sbatch workflow/run_slurm.sh [nextflow args]  real run: pre-flight checks, pipeline, PROVENANCE.json
 #   sbatch workflow/run_slurm.sh --determinism    re-run determinism.steps without -resume, compare with results/
 #   --allow-dirty                                 launch from uncommitted code (results are marked dirty and
@@ -57,6 +57,14 @@ echo "ok   analysis plan approved"
 if [ "$MODE" != check ] || [ -n "${SLURM_JOB_ID:-}" ]; then
   grep -q FILL_ME workflow/conf/slurm.config && fail "FILL_ME in workflow/conf/slurm.config (account/partition)"
 fi
+# Conda envs: every process in a registered EXISTING env (workflow/lib/Env.groovy ENVS); nothing gets built.
+if python3 scripts/project_envs.py check; then
+  echo "ok   conda envs (existing, registered)"
+elif [ "$MODE" = check ] && [ -z "${SLURM_JOB_ID:-}" ]; then
+  echo "WARN conda envs not ready (see above; needed for real runs)"
+else
+  fail "conda envs: fix the errors above. Use existing envs only; ask the user before choosing, updating or creating one"
+fi
 export NXF_WORK="${NXF_WORK:-FILL_ME}"
 case "$NXF_WORK" in *FILL_ME*) [ "$MODE" = check ] && echo "WARN NXF_WORK not set (needed for real runs)" || fail "set NXF_WORK (scratch path) in workflow/run_slurm.sh or the environment";; esac
 
@@ -71,7 +79,21 @@ if python3 -c "import pandas, scipy, pytest" 2>/dev/null; then
 else
   echo "WARN pandas/scipy/pytest not importable by python3 here: script unit tests skipped"
 fi
+# Capture the newest trace from a REAL run before the stub test writes one of its own: a stub run
+# emits token outputs, so its staging says nothing about whether a notebook's inputs are wired.
+last_real_trace=$(ls -t logs/nextflow/trace_*.tsv 2>/dev/null | head -n 1)
+
 bash tests/run_stub_test.sh || fail "stub test failed"
+
+# Inputs a notebook asks for by name but that nothing stages to it: the pipeline would run until it
+# reaches that notebook and then die there. A warning, not a gate -- an input wired since the last
+# run is reported until that run happens (see scripts/check_staged_inputs.py).
+if [ -f scripts/check_staged_inputs.py ] && [ -n "$last_real_trace" ]; then
+  python3 scripts/check_staged_inputs.py --trace "$last_real_trace" --quiet || {
+    echo "WARN notebook inputs above were not staged in the last real run ($last_real_trace)."
+    echo "WARN If you wired them since, ignore this; otherwise the run will fail when it reaches them."
+  }
+fi
 echo "== pre-flight passed =="
 [ "$MODE" = check ] && exit 0
 

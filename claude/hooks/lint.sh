@@ -35,8 +35,32 @@ handrolled() { # $1 = py | r | both
   return 0
 }
 
+# Two defaults that silently change a p-value or double-correct. Both bit real analyses.
+inference_defaults() {   # $1 = file
+  local g="$1" h
+  # statsmodels robust covariance reports z-based p-values unless use_t=True; R's lmtest::coeftest on
+  # lm uses t with the residual df. At small n the two differ by an order of magnitude: measured on a
+  # kit project at n=38, p=3.0e-6 (z) against p=6.4e-5 (t) for the same fit -- enough to move a BH call.
+  h=$(grep -nE "cov_type\s*=\s*['\"]HC[0-3]['\"]" "$g" | head -n 5)
+  if [ -n "$h" ] && ! grep -qE "use_t\s*=\s*True" "$g"; then
+    problems+="$g fits with cov_type='HC*' but never sets use_t=True, so statsmodels reports z-based p-values while R's coeftest on lm uses t with the residual df (at small n these differ ~10x):\n$h\nPass use_t=True, or say in a comment why the normal approximation is right here.\n"
+  fi
+  # emmeans::contrast(method="trt.vs.ctrl") applies a Dunnett adjustment by default. Following it with
+  # BH corrects twice; the plan's family is the BH one.
+  h=$(grep -nE "trt\.vs\.ctrl" "$g" | head -n 5)
+  if [ -n "$h" ] && ! grep -qE "adjust\s*=" "$g"; then
+    problems+="$g uses emmeans trt.vs.ctrl without an explicit adjust=, which applies Dunnett by default; if BH follows, the tests are corrected twice:\n$h\nPass adjust=\"none\" when you correct afterwards, or adjust=\"dunnett\" deliberately.\n"
+  fi
+}
+
 case "$f" in
-  *.nf|*/nextflow.config|*/conf/*.config)
+  *.nf|*/nextflow.config|*/conf/*.config|*/lib/Env.groovy)
+    # Env registry: every process in a registered existing env, none built (lab rule 2). "not set" is normal at setup.
+    if [ "$kit" = 1 ] && [ -f scripts/project_envs.py ]; then
+      envout=$(python3 scripts/project_envs.py check 2>&1 | grep '^ERROR' | grep -v 'is not set' | head -n 6)
+      [ -n "$envout" ] && problems+="conda envs (python3 scripts/project_envs.py check; lab rule 2):\n$envout\n"
+    fi
+    case "$f" in *.groovy) [ -n "$problems" ] && { printf "Lint check after editing %s:\n%b" "$f" "$problems" >&2; exit 2; }; exit 0;; esac
     # nextflow lint exists from 25.04; the 24.10 module lacks it, so the grep checks below are the baseline.
     if command -v nextflow >/dev/null 2>&1 && nextflow lint -h >/dev/null 2>&1; then
       out=$(timeout 45 nextflow lint "$f" 2>&1) || problems+="nextflow lint:\n$(printf '%s' "$out" | tail -n 25)\n"
@@ -77,10 +101,12 @@ case "$f" in
       problems+="hard-coded absolute path(s) in $f — read paths from config/config.yaml instead:\n$(grep -nE "['\"](/home|/scratch|/data|/mnt|/Users)/" "$f" | head -n 5)\n"
     fi
     handrolled py
+    inference_defaults "$f"
     ;;
   *.R|*.r|*.Rmd|*.qmd)
     [ "$kit" = 1 ] || exit 0
     case "$f" in *.qmd|*.Rmd) handrolled both;; *) handrolled r;; esac   # notebooks can mix R and Python chunks
+    inference_defaults "$f"
     # rule 16: numbers in report prose come from inline code
     case "$f" in *.qmd|*.Rmd)
       if [ -f scripts/check_report_numbers.py ]; then
@@ -98,10 +124,9 @@ case "$f" in
       rm -f /tmp/yamlerr.$$
     fi
     [ "$kit" = 1 ] && case "${f#"$PWD"/}" in
-      workflow/envs/*.yml)
-        unpinned=$(grep -nE '^\s*-\s*[A-Za-z0-9_.-]+\s*$' "$f" | head -n 5)
-        [ -n "$unpinned" ] && problems+="$f has unpinned dependencies; pin versions (pkg=1.2.3):\n$unpinned\n"
-        problems+="$f changed: re-lock it (exact builds, used automatically by Env.conda):\n  conda-lock lock -f $f -p linux-64 --kind explicit --filename-template '${f%.yml}.{platform}.lock.txt'\n";;
+      workflow/envs/*.yml|workflow/envs/*.yaml|*environment.yml|*environment.yaml)
+        # Lab rule 2: processes run in EXISTING envs registered in workflow/lib/Env.groovy; nothing is built.
+        problems+="$f is an env spec. Processes don't build envs (lab rule 2): use an existing env registered in ENVS in workflow/lib/Env.groovy (survey: python3 scripts/project_envs.py survey --needs ...). If no existing env fits, stop and ask the user before updating one or creating a new one. Remove this file unless the user asked for it.\n";;
       config/config.yaml)
         out=$(python3 "$HOME/.claude/hooks/lint_science.py" config config/config.yaml 2>&1)
         [ -n "$out" ] && problems+="config/config.yaml:\n$out\n";;
