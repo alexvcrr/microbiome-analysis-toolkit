@@ -48,6 +48,7 @@ Each reviewer writes `reviews/YYYY-MM-DD-<agent>.md` with a `Verdict:` and `Comm
 ```
 claude/                    user-level assistant configuration (installed to ~/.claude)
   CLAUDE.md                lab-wide rules (18 numbered rules + review workflow)
+docs/testing-the-kit.md    how the kit's own installer/template/hooks are tested, and what is not yet
   settings.json            permissions (deny edits to raw data/results, ask before sbatch/push) and hook wiring
   hooks/                   guard_bash.sh (blocks unsafe/out-of-workflow commands), lint.sh + lint_science.py,
                            provenance_check.sh (Stop hook), env_report.sh (session start)

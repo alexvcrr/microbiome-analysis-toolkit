@@ -58,19 +58,30 @@ def databases_status(db: Path) -> tuple[str, str]:
     any FILL_ME value"), and a raw substring test over the file matched that prose, reporting a
     fully pinned file as unpinned. A FILL_ME in a real value, at any depth, still fails; so does a
     file that will not parse.
+
+    A MISSING databases.yaml fails. It used to pass, on the reading that a project with no
+    databases has nothing to pin -- but rule 4 is about the file that records the pinning, and a
+    release gate that goes green when that file is absent passes hardest exactly when a project has
+    deleted, renamed or never written it. A project that genuinely uses no database says so with an
+    empty mapping, which still passes.
+
+    Offending keys are NAMED (`agora2_micom.sha256`, not "1 value"), so the report says what to go
+    and fill rather than how many things are wrong.
     """
     if not db.exists():
-        return "PASS", "pinned"
+        return "FAIL", (f"{db} is missing: every database is pinned there (rule 4). A project that "
+                        "uses no database should commit the file with an empty mapping.")
 
-    def values(o):
+    def unfilled(o, trail: list[str]):
+        """Yield the dotted path of every FILL_ME value, at any depth."""
         if isinstance(o, dict):
-            for v in o.values():
-                yield from values(v)
+            for k, v in o.items():
+                yield from unfilled(v, trail + [str(k)])
         elif isinstance(o, (list, tuple)):
-            for v in o:
-                yield from values(v)
-        else:
-            yield o
+            for i, v in enumerate(o):
+                yield from unfilled(v, trail + [str(i)])
+        elif isinstance(o, str) and "FILL_ME" in o:
+            yield ".".join(trail) or "(top level)"
 
     text = db.read_text()
     try:
@@ -85,9 +96,10 @@ def databases_status(db: Path) -> tuple[str, str]:
         loaded = yaml.safe_load(text) or {}
     except yaml.YAMLError as e:
         return "FAIL", f"{db} does not parse: {str(e)[:120]}"
-    unpinned = sorted({v for v in values(loaded) if isinstance(v, str) and "FILL_ME" in v})
-    if unpinned:
-        return "FAIL", f"FILL_ME in {len(unpinned)} value(s): {unpinned[:3]}"
+    keys = sorted(set(unfilled(loaded, [])))
+    if keys:
+        shown = ", ".join(keys[:5]) + (f" (+{len(keys) - 5} more)" if len(keys) > 5 else "")
+        return "FAIL", f"FILL_ME in {len(keys)} value(s): {shown} (rule 4: ask, never guess)"
     return "PASS", "pinned"
 
 

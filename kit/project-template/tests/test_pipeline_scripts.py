@@ -250,3 +250,53 @@ def test_check_release_databases_ignores_comments(tmp_path):
     if importlib.util.find_spec("yaml") is not None:
         db.write_text("databases: [unclosed\n")
         assert mod.databases_status(db)[0] == "FAIL"      # unparseable is not a pass
+
+
+def test_check_release_databases_missing_file_fails(tmp_path):
+    """A MISSING databases.yaml must FAIL, not PASS.
+
+    It used to PASS, on the reading that a project with no databases has nothing to pin. But rule 4
+    is about the file that records the pinning, so the old behaviour went green exactly when the
+    file had been deleted, renamed or never written -- the case the gate exists for. A project that
+    genuinely uses no database commits the file with an empty mapping, which still passes.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("check_release", SCRIPTS / "check_release.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    absent = tmp_path / "databases.yaml"
+    status, detail = mod.databases_status(absent)
+    assert status == "FAIL", f"a missing databases.yaml passed the gate: {detail}"
+    assert "missing" in detail.lower()
+
+    # The deliberate "no databases" case is still a pass, so the stricter rule does not force
+    # every project to invent a database entry.
+    absent.write_text("databases: {}\n")
+    assert mod.databases_status(absent)[0] == "PASS"
+
+
+def test_check_release_databases_names_the_offending_key(tmp_path):
+    """The failure detail names the dotted key, so the report says what to go and fill.
+
+    A bare count ("FILL_ME in 2 value(s)") sends the reader back to grep the file, and grep is what
+    reported the comment-matching false failure this gate was already fixed for once.
+    """
+    import importlib.util
+    import textwrap
+
+    spec = importlib.util.spec_from_file_location("check_release", SCRIPTS / "check_release.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    db = tmp_path / "databases.yaml"
+    db.write_text(textwrap.dedent("""\
+        databases:
+          agora2: {version: "v2.0.1", sha256: "FILL_ME"}
+          silva:  {version: "FILL_ME", sha256: "def456"}
+        """))
+    status, detail = mod.databases_status(db)
+    assert status == "FAIL"
+    assert "databases.agora2.sha256" in detail, detail
+    assert "databases.silva.version" in detail, detail
