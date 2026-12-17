@@ -236,6 +236,7 @@ def _load(name):
     sys.path.insert(0, str(SCRIPTS))
     spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod                # dataclasses resolve their module through sys.modules
     spec.loader.exec_module(mod)
     return mod
 
@@ -247,13 +248,15 @@ PINNED = """\
     """
 
 
-def test_db_pins_template_starts_empty_and_passes():
-    """A fresh project pins nothing until the analysis introduces a database, and that is a pass."""
-    import yaml
-    db = yaml.safe_load((ROOT / "config" / "databases.yaml").read_text())
-    assert db == {"databases": {}}, "the template should ship no placeholder databases"
-    cr = _load("check_release")
-    assert cr.databases_status(ROOT)[0] in {"PASS", "WARN"}
+def test_db_pins_this_project_has_no_fail():
+    """This project's own pins: every declared database pinned, no undeclared database in use.
+
+    Unused entries only WARN. (That a NEW project starts with `databases: {}` is checked by the kit's
+    tests/test_new_project.sh, since a real project's file is not empty.)
+    """
+    findings = _load("db_pins").check(ROOT)
+    fails = [str(f) for f in findings if f.level == "FAIL"]
+    assert not fails, fails
 
 
 def test_db_pins_declared_and_pinned_passes_comments_ignored(tmp_path):
