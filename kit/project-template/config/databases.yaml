@@ -1,53 +1,28 @@
-# Every reference database used anywhere in the project. Fill in exact versions and sha256.
-# Claude must ask the user rather than guess any FILL_ME value. (sha256sum <file> | cut -d' ' -f1)
+# Reference databases this project uses, pinned as the analysis introduces them (lab rule 4).
+#
+# Starts empty. When the analysis plan or config first uses a database, in the same change:
+#   1. add its entry below: name, version (ask the user; never guess), path, sha256
+#      (sha256sum <file> | cut -d' ' -f1; for an index directory, the tarball or the main index file);
+#   2. add its key to validation.required_databases in config/config.yaml;
+#   3. name it in docs/analysis_plan.md (Databases), with what it is used for.
+# VALIDATE_SAMPLES, scripts/check_release.py and the session hooks all judge pins with
+# scripts/db_pins.py: a declared database that is not fully pinned fails, a config value naming an
+# undeclared database fails, and an entry nobody declares is a warning (remove it).
+#
+# Entry shape (uncomment and fill when introduced; the key is what config values refer to):
+#   agora2_micom:
+#     name: "AGORA2 MICOM model database"
+#     version: "agora201_refseq216_species_1"     # file name / release string, from the user
+#     path: "/path/to/agora201_refseq216_species_1.qza"
+#     sha256: "<64 hex chars>"
+#
+# Common databases, for reference only (add one only when the analysis uses it):
+#   silva (SILVA SSU NR99), amplicon_classifier (q2 naive Bayes, trained on the primer region),
+#   human_t2t_chm13 (host Bowtie2 index), metaphlan (marker DB index string), humann_chocophlan,
+#   humann_uniref (UniRef90 diamond), agora2_micom, a MICOM/AGORA diet medium,
+#   spectral_libraries (GNPS/MassBank/MoNA, with download dates).
+# A non-database record that must be pinned too (e.g. a MICOM solver) goes in its own top-level
+# section and is declared the same way:
+#   solver: {name: "cplex", version: "20.1"}      # then add "solver" to required_databases
 
-databases:
-  silva:
-    name: "SILVA SSU NR99"
-    version: "FILL_ME"            # e.g. 138.2
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  amplicon_classifier:
-    name: "q2 naive Bayes classifier (trained on primer region)"
-    version: "FILL_ME"            # include QIIME 2 + scikit-learn versions used to train
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  human_t2t_chm13:
-    name: "Host index (Bowtie2)"
-    version: "FILL_ME"
-    path: "FILL_ME"
-    sha256: "FILL_ME"              # checksum of the index tarball or .1.bt2
-  metaphlan:
-    name: "MetaPhlAn marker DB"
-    version: "FILL_ME"            # exact index string, e.g. mpa_vJun23_CHOCOPhlAnSGB_202403
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  humann_chocophlan:
-    name: "HUMAnN ChocoPhlAn"
-    version: "FILL_ME"
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  humann_uniref:
-    name: "HUMAnN UniRef90 (diamond)"
-    version: "FILL_ME"
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  agora2_micom:
-    name: "AGORA2 MICOM model database"
-    version: "FILL_ME"            # file name from the MICOM databases Zenodo record, rank, taxonomy source
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  western_diet_gut:
-    name: "MICOM/AGORA diet medium"
-    version: "FILL_ME"
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-  spectral_libraries:
-    name: "MS/MS libraries (GNPS/MassBank/MoNA)"
-    version: "FILL_ME"            # download dates
-    path: "FILL_ME"
-    sha256: "FILL_ME"
-
-solver:
-  name: "FILL_ME"                 # gurobi | cplex | osqp | highs
-  version: "FILL_ME"
+databases: {}

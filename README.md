@@ -65,7 +65,7 @@ kit/
     scripts/               validate_samples.py, qc_gates.py, score_mock.py, check_release.py,
                            plan_hash.py, write_provenance.py, project_envs.py, compare_outputs.py, ...
     tests/                 unit tests, known-answer harness, pipeline stub test
-    config/                config.yaml (every parameter, with justification), databases.yaml (versions + sha256)
+    config/                config.yaml (every parameter, with justification), databases.yaml (each database pinned as the plan introduces it: version + sha256)
     docs/analysis_plan.md  pre-registration template
 ```
 
@@ -77,7 +77,8 @@ kit/
                                   # changes, so your own notes outside it survive the install
 claude-new-project ~/projects/my-study
 cd ~/projects/my-study
-# fill FILL_ME (SLURM account/partition, scratch, databases); write and commit docs/analysis_plan.md
+# fill FILL_ME (SLURM account/partition, scratch); write and commit docs/analysis_plan.md,
+# pinning each database it introduces (config/databases.yaml + validation.required_databases)
 # ask the assistant to run the plan-reviewer agent, then:
 bash workflow/run_slurm.sh --check   # pre-flight: clean commit, approved plan, unit tests, stub run
 sbatch workflow/run_slurm.sh

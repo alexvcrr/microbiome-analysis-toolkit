@@ -27,12 +27,89 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 MODULES = sorted((ROOT / "workflow" / "modules" / "local").glob("*.nf"))
 
-# A declared output we cannot resolve to a writer by text alone. Listed with the reason, so the
-# exemption is a statement about the file and not a way to quiet the test.
-UNVERIFIABLE_OK = {
-    # Nextflow stages these from publishDir patterns; the writer is the python script's
-    # --out-prefix, which the text check below does resolve, so they are covered there.
-}
+# A declared output we cannot resolve to a writer by text alone -- a directory a library call fills, a
+# file written by a tool the check cannot read -- is listed by the PROJECT, not in this kit file, so kit
+# updates merge cleanly: tests/process_output_exceptions.tsv, tab-separated, columns
+# `process  output  reason`. The reason is required, so an exemption is a statement about the file and
+# not a way to quiet the test; an exemption that no longer matches a declared output fails
+# (test_exceptions_are_current).
+EXCEPTIONS_FILE = ROOT / "tests" / "process_output_exceptions.tsv"
+
+
+def _exceptions() -> dict[tuple[str, str], str]:
+    if not EXCEPTIONS_FILE.exists():
+        return {}
+    out = {}
+    for i, line in enumerate(EXCEPTIONS_FILE.read_text().splitlines()):
+        if not line.strip() or line.startswith("#") or (i == 0 and line.lower().startswith("process\t")):
+            continue
+        cols = line.split("\t")
+        assert len(cols) >= 3 and cols[2].strip(), (
+            f"{EXCEPTIONS_FILE.name} line {i + 1}: need process<TAB>output<TAB>reason, with a reason")
+        out[(cols[0].strip(), cols[1].strip())] = cols[2].strip()
+    return out
+
+
+# Where a module may keep the scripts it invokes: anywhere in the project. A reference is any path ending
+# in a script suffix, with Nextflow's ${projectDir}/.., ${baseDir}/.. or ${moduleDir}/../.. prefixes
+# resolved against the project root; Nextflow's own workflow/bin is searched for bare names.
+SCRIPT_REF = re.compile(
+    r"(?:\$\{?(?:projectDir|baseDir|moduleDir)\}?/(?:\.\./)*)?((?:[\w.-]+/)*[\w.-]+\.(?:py|R|r|sh))\b")
+
+
+def _resolve_script(ref: str) -> Path | None:
+    rel = ref.lstrip("./")
+    for base in (ROOT, ROOT / "workflow", ROOT / "workflow" / "bin"):
+        if (base / rel).exists():
+            return base / rel
+    return None
+
+
+def _script_refs(text: str) -> list[str]:
+    return sorted({m.group(1) for m in SCRIPT_REF.finditer(text)})
+
+
+def _call_args(text: str, start: int) -> str:
+    """The argument text of the call whose '(' is at text[start], with nested brackets balanced."""
+    depth, i = 0, start
+    while i < len(text):
+        c = text[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if depth == 0:
+                return text[start + 1:i]
+        i += 1
+    return text[start + 1:]
+
+
+WRITER = re.compile(r"(?:[\w.]*(?:write|dump|save|sink|export)[\w.]*|open|to_[a-z_]+|cat)\s*\(")
+
+
+def _dest_pattern(raw: str) -> str:
+    """How a parsed CLI flag is read, whatever the project calls the parsed-arguments object.
+
+    Python argparse: `<ns>.<dest>` (dashes become underscores) or `getattr(<ns>, "<dest>")`.
+    R: `<obj>$<dest>`, `<obj>[["<flag>"]]` or `<obj>["<flag>"]` (optparse, argparse, docopt,
+    hand-rolled commandArgs parsers). The object name is not assumed: `args`, `a`, `opt`, `p`...
+    """
+    dest = raw.replace("-", "_")
+    names = {re.escape(dest), re.escape(raw)}
+    alt = "|".join(sorted(names))
+    return (rf"(?:\b\w+\.(?:{alt})\b|\b\w+\$(?:{alt})\b|\b\w+\[\[?\s*[\"'](?:{alt})[\"']\s*\]\]?"
+            rf"|getattr\(\s*\w+\s*,\s*[\"'](?:{alt})[\"']\s*\))")
+
+
+def _writes(invoked: str, raw: str) -> bool:
+    """Does the invoked code hand the flag's value to something that writes?"""
+    arg = re.compile(_dest_pattern(raw))
+    for m in WRITER.finditer(invoked):
+        if arg.search(_call_args(invoked, m.end() - 1)):
+            return True
+    # The destination wrapped first, then written: Path(args.out).write_text(...), file(a$out, "w")
+    wrapped = re.compile(rf"(?:Path|open|file)\s*\(\s*(?:{_dest_pattern(raw)})[^)]*\)\s*\.\s*\w*(?:write|dump|save)")
+    return bool(wrapped.search(invoked))
 
 
 def _processes(text: str) -> list[tuple[str, str]]:
@@ -93,9 +170,9 @@ def test_declared_outputs_are_written_by_the_real_script(module, proc, body):
     assert script.strip(), f"{proc} has no script: block"
     assert stub.strip(), f"{proc} has no stub: block (rule 1)"
 
-    referenced = [ROOT / "scripts" / m.group(1)
-                  for m in re.finditer(r"scripts/(\w+\.(?:py|R))", script)]
-    absent = [p.name for p in referenced if not p.exists()]
+    refs = _script_refs(script)
+    referenced = [p for r in refs if (p := _resolve_script(r))]
+    absent = [r for r in refs if not _resolve_script(r)]
     if absent:
         # Parity is unanswerable without the script. That this process references a script which
         # does not exist is a finding in its own right, and test_referenced_scripts_exist owns it.
@@ -105,7 +182,7 @@ def test_declared_outputs_are_written_by_the_real_script(module, proc, body):
 
     missing_real, missing_stub = [], []
     for name in declared:
-        if name in UNVERIFIABLE_OK:
+        if (proc, name) in _exceptions():
             continue
         if name not in stub:
             missing_stub.append(name)
@@ -115,27 +192,17 @@ def test_declared_outputs_are_written_by_the_real_script(module, proc, body):
         # The first version of this test accepted "the name appears in the script: block", and
         # PASSED with the B1 defect reinjected -- `--set-out fiber_set.tsv` mentions the file while
         # the script had stopped writing it. Mentioning a filename is not writing it. So a name
-        # passed as a CLI flag is resolved through the flag's argparse destination: the script must
-        # hand `args.<dest>` to something that writes.
+        # passed as a CLI flag is resolved through the flag: the script must hand the parsed value
+        # (whatever the arguments object is called; see _dest_pattern) to a call that WRITES -- a
+        # function named *write*/*dump*/*save*/*sink*/*export*/to_<fmt>, open() or cat(), with the value
+        # anywhere among its arguments, nested calls included (_call_args balances brackets), or
+        # wrapped first and then written (Path(args.out).write_text). read_csv(args.out) does not count.
         flag = re.search(rf"--([\w-]+)\s+{re.escape(name)}(?:\s|\\|$)", script)
         if flag:
-            dest = flag.group(1).replace("-", "_")
-            # The call must WRITE: a function whose name contains write/dump/save/to_<fmt>, or a
-            # bare open(). `micom_io.write_json(args.out, ...)` counts and `read_csv(args.out)`
-            # does not. The destination may be any argument, since writers differ on position
-            # (to_csv takes it first, saveRDS second).
-            # Two shapes, because the writer sits on either side of the destination:
-            #   writer(args.dest, ...)              e.g. to_csv, micom_io.write_json, saveRDS
-            #   Path(args.dest).write_text(...)     the destination is wrapped first
-            arg = rf"(?:args\.|args\$|opt\$){dest}\b"
-            writer = re.search(
-                rf"(?:[\w.]*(?:write|dump|save)[\w.]*|open|to_[a-z_]+)\s*\([^()]*{arg}"
-                rf"|(?:Path|open)\s*\(\s*{arg}\s*\)\s*\.\s*\w*(?:write|dump|save)",
-                invoked,
-            )
+            writer = _writes(invoked, flag.group(1))
             if not writer:
-                missing_real.append(f"{name} (passed as --{flag.group(1)}; nothing writes "
-                                    f"args.{dest})")
+                missing_real.append(f"{name} (passed as --{flag.group(1)}; no write call receives "
+                                    f"that argument)")
             continue
 
         # Not a CLI flag: either the shell writes it (redirect, tee, touch, cp) or the invoked
@@ -190,9 +257,9 @@ def test_referenced_scripts_exist():
 
     missing: dict[str, list[str]] = {}
     for mod in MODULES:
-        for m in re.finditer(r"scripts/(\w+\.(?:py|R))", mod.read_text()):
-            if not (ROOT / "scripts" / m.group(1)).exists():
-                missing.setdefault(mod.stem, []).append(m.group(1))
+        for ref in _script_refs(mod.read_text()):
+            if not _resolve_script(ref):
+                missing.setdefault(mod.stem, []).append(Path(ref).name)
 
     missing = {k: sorted(set(v)) for k, v in missing.items()}
     enabled = {k: v for k, v in missing.items() if k in steps}
@@ -226,3 +293,29 @@ def test_referenced_scripts_exist():
             f"{ {k: sorted(set(v)) for k, v in missing.items()} }. Dormant, not harmless: enabling "
             f"any of those steps makes this test fail."
         )
+
+
+def test_exceptions_are_current():
+    """Every exemption in tests/process_output_exceptions.tsv must still match a declared output.
+
+    A stale exemption is how a check quietly stops covering a file: the process is renamed or the
+    output dropped, the line stays, and the next file with that name is waved through.
+    """
+    declared = {(p, n) for _, p, b in PROCESS_CASES for n in _declared_literals(_section(b, "output"))}
+    stale = sorted(set(_exceptions()) - declared)
+    assert not stale, f"{EXCEPTIONS_FILE.name} lists outputs no process declares: {stale}"
+
+
+@pytest.mark.parametrize("code,raw,expect", [
+    ('df.to_csv(args.out, sep="\\t")', "out", True),                         # argparse, `args`
+    ('summary.to_csv(a.choice_out, sep="\\t")', "choice-out", True),         # another namespace name
+    ('write.table(res, a$out, sep = "\\t")', "out", True),                    # R $
+    ('write.table(do.call(rbind, rows), a[["dispersion-out"]], sep = "\\t")', "dispersion-out", True),  # nested call
+    ('saveRDS(fit, file = opt$out)', "out", True),
+    ('Path(args.out).write_text(txt)', "out", True),
+    ('json.dump(obj, open(getattr(ns, "out"), "w"))', "out", True),
+    ('d = pd.read_csv(args.out)', "out", False),                              # reading is not writing
+    ('print(a.out)', "out", False),
+])
+def test_writer_detection_is_convention_agnostic(code, raw, expect):
+    assert _writes(code, raw) is expect

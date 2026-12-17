@@ -33,7 +33,7 @@ validation:
   raw_manifest: "data/meta/raw_manifest.sha256"
   raw_checksums: "full"                # full | sample | off. 'sample' checks raw_checksum_sample_n files picked with the global seed
   raw_checksum_sample_n: 20
-  required_databases: []               # databases.yaml keys this project uses; FILL_ME or a sha256 mismatch fails the run
+  required_databases: []               # databases.yaml keys this project uses, added as each is introduced (with its pinned entry). Unpinned, sha256 mismatch, or a config value naming an undeclared key fails the run (scripts/db_pins.py)
   max_db_hash_gb: 50                   # larger database files are recorded but not re-hashed each run
 
 # --- QC_GATES (scripts/qc_gates.py): the only place samples are dropped -------------------------
@@ -91,7 +91,7 @@ amplicon:
   permutations: 999
 
 metagenomics:
-  host_reference: "human_t2t_chm13"   # key into databases.yaml
+  host_reference: "human_t2t_chm13"   # key into databases.yaml: pin it and declare it in validation.required_databases when this step is used
   min_nonhost_reads: 1000000
   dedup: false                        # declared choice; affects HUMAnN abundances
   humann_norm: "cpm"
@@ -116,7 +116,7 @@ micom:
   rank: "genus"                       # genus for 16S; species possible for MetaPhlAn
   min_coverage: 0.6                   # median per-sample matched abundance gate
   abundance_cutoff: 0.001             # MICOM default is 1e-4; justify your choice
-  medium: "western_diet_gut"          # key into databases.yaml
+  medium: "western_diet_gut"          # key into databases.yaml: pin it and declare it in validation.required_databases when this step is used
   medium_dilution: null               # record if a diet dilution factor is applied
   tradeoff_grid: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
   tradeoff: null                      # set ONLY after the tradeoff analysis; record criterion

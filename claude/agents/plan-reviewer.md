@@ -18,6 +18,7 @@ Check:
 6. **Power and expectations:** is n plausible for the stated effects? Say so plainly if the study can only be exploratory.
 7. **Controls:** mock / blank samples present and in `controls`? If absent, the plan must say how that limits the conclusions.
 8. **QC gates:** `qc.gates` covers the SOP gates for the data types in this project.
+9. **Databases:** every database the plan's methods need (taxonomic, host, functional, metabolic-model, medium, spectral library) is in the plan's Databases table, pinned in `config/databases.yaml` and declared in `validation.required_databases`. Run `python3 scripts/db_pins.py` if it exists: any FAIL is blocking. Unused entries (WARN) are not blocking; mention them.
 
 Get the plan hash with `python scripts/plan_hash.py` (it covers everything above `## Deviations`).
 

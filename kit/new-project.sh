@@ -88,8 +88,10 @@ fi
 cat <<EOF
 
 Next steps:
-  1. Edit CLAUDE.md (study, data, compute) and fill FILL_ME in config/databases.yaml,
-     workflow/conf/slurm.config and workflow/run_slurm.sh (account, partition, NXF_WORK scratch path)
+  1. Edit CLAUDE.md (study, data, compute) and fill FILL_ME in workflow/conf/slurm.config and
+     workflow/run_slurm.sh (account, partition, NXF_WORK scratch path). config/databases.yaml starts
+     empty: pin each database when the analysis plan introduces it (entry + validation.required_databases;
+     check with python3 scripts/db_pins.py)
   2. Put raw data in data/raw/ (symlinks to your storage are fine), then record checksums:
        (cd data/raw && find -L . -type f ! -name .gitkeep -exec sha256sum {} +) > data/meta/raw_manifest.sha256
   3. Pick the project's EXISTING conda env(s) with Claude: it surveys them

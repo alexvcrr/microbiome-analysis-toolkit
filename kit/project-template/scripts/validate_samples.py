@@ -7,7 +7,8 @@ Checks (each row of sample_validation.tsv is one check: PASS / WARN / FAIL):
   2. Raw files: every sample has every file in validation.raw_files; raw files with no sample
      row are reported (validation.orphan_raw_files: warn | fail).
   3. data/raw checksums against validation.raw_manifest (full | sample | off).
-  4. Databases listed in validation.required_databases: no FILL_ME, file sha256 matches.
+  4. Databases listed in validation.required_databases: pinned (scripts/db_pins.py), file sha256 matches;
+     a config value naming an undeclared database fails; unused entries warn.
   5. Subject IDs (if validation.subject_label_regex): the ID embedded in each sample label must
      equal the subject column.
   6. Design: every pair of variables (interest x nuisance) cross-tabulated, Cramer's V from
@@ -165,24 +166,37 @@ def check_manifest(root: Path, v: dict, seed: int) -> None:
 
 
 def check_databases(root: Path, params: dict, v: dict) -> None:
-    keys = v.get("required_databases") or []
-    if not keys:
-        record("databases", "WARN", "validation.required_databases is empty: database pins not checked")
-        return
+    """Declared databases (validation.required_databases) must be pinned and match their sha256.
+
+    The pin rules (declared but unpinned, used by the config but undeclared, unused entries) come from
+    scripts/db_pins.py, shared with check_release and the session hooks. Here the declared, pinned
+    entries are also hashed against their files.
+    """
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import db_pins
     import yaml
 
-    db = yaml.safe_load((root / params.get("databases_file", "config/databases.yaml")).read_text()) or {}
-    dbs = db.get("databases") or {}
+    keys = db_pins.declared(params)
+    for f in db_pins.check(root, params):
+        if f.level == "PASS":
+            continue
+        # A run that declares no database uses none, so a missing databases.yaml cannot affect it: warn
+        # here and leave the FAIL to check_release, which gates sharing on the file existing.
+        level = "WARN" if (f.key == "databases" and not keys) else f.level
+        record(f"database:{f.key}", level, f.message)
+    if not keys:
+        record("databases", "PASS", "no databases declared (validation.required_databases is empty)")
+        return
+    path = root / params.get("databases_file", "config/databases.yaml")
+    if not path.exists():
+        return                                    # db_pins reported it
+    dbs = (yaml.safe_load(path.read_text()) or {}).get("databases") or {}
     limit = float(v.get("max_db_hash_gb", 50)) * 1024**3
     for key in keys:
         entry = dbs.get(key)
-        if entry is None:
-            record(f"database:{key}", "FAIL", "not in databases.yaml")
-            continue
-        fill = [k for k, val in entry.items() if str(val) == "FILL_ME"]
-        if fill:
-            record(f"database:{key}", "FAIL", f"FILL_ME in {fill}: ask the user for exact values")
-            continue
+        if entry is None or any(not str(entry.get(f) or "").strip() or "FILL_ME" in str(entry.get(f))
+                                for f in db_pins.PIN_FIELDS):
+            continue                              # FAIL already recorded by db_pins
         p = Path(entry["path"])
         p = p if p.is_absolute() else root / p
         if not p.exists():

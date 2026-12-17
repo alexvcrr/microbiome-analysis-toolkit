@@ -24,6 +24,15 @@
 | <beta diversity> | <Aitchison on CLR> | <vegan::adonis2 + betadisper> | <group + batch, strata = cage> | <n/a> |
 | <differential abundance> | <genus, prevalence filter from config> | <ALDEx2 + ANCOM-BC2 consensus> | <group + batch> | <BH within method, q < 0.05> |
 
+## Databases
+Every reference database the analysis uses, added here as the plan introduces it. Each one is pinned in
+`config/databases.yaml` (version, path, sha256) and declared in `validation.required_databases` in the
+same change; `python3 scripts/db_pins.py` must report no FAIL.
+
+| Key (databases.yaml) | Database and version | Used for (step / outcome) |
+|---|---|---|
+| <agora2_micom> | <AGORA2 MICOM DB, agora201_refseq216_species_1> | <MICOM build, H3 predicted SCFA> |
+
 ## Filtering and QC decided in advance
 - Sample-level gates: those in config.yaml `qc.gates` (<list any project-specific additions>)
 - Feature filtering: <prevalence / abundance thresholds from config>

@@ -218,85 +218,108 @@ def test_project_envs_check_fails(tmp_path, envs, modules, overrides, expect):
     assert r.returncode == 1 and expect in r.stdout, r.stdout
 
 
-def test_check_release_databases_ignores_comments(tmp_path):
-    """The databases gate reads parsed VALUES, not file text.
-
-    config/databases.yaml documents the convention in its header ("ask rather than guess any
-    FILL_ME value"), and a raw substring test matched that prose, marking a fully pinned file as
-    unpinned. A FILL_ME in a real value, at any depth, must still fail.
-    """
-    import importlib.util
+def _db_project(tmp_path, databases: str, required=(), config_extra: dict | None = None):
+    """A minimal project root: config/config.yaml + config/databases.yaml."""
     import textwrap
+    import yaml
 
-    spec = importlib.util.spec_from_file_location("check_release", SCRIPTS / "check_release.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    db = tmp_path / "databases.yaml"
-    pinned = textwrap.dedent("""\
-        # Claude must ask the user rather than guess any FILL_ME value (lab rule 4).
-        # FILL_ME = not yet known.
-        databases:
-          dbcan: {version: "v5", sha256: "abc123"}
-        """)
-    db.write_text(pinned)
-    assert mod.databases_status(db)[0] == "PASS"          # comments must not trip it
-
-    db.write_text(pinned + '  nested: {inner: {version: "FILL_ME"}}\n')
-    assert mod.databases_status(db)[0] == "FAIL"          # a real value, nested, must
-
-    # The no-PyYAML fallback scans text with comments stripped, so it cannot judge parseability.
-    # The launcher runs these tests on a Python that has PyYAML, which is where this matters.
-    if importlib.util.find_spec("yaml") is not None:
-        db.write_text("databases: [unclosed\n")
-        assert mod.databases_status(db)[0] == "FAIL"      # unparseable is not a pass
+    (tmp_path / "config").mkdir(exist_ok=True)
+    cfg = {"validation": {"required_databases": list(required)}, **(config_extra or {})}
+    (tmp_path / "config" / "config.yaml").write_text(yaml.safe_dump(cfg))
+    if databases is not None:
+        (tmp_path / "config" / "databases.yaml").write_text(textwrap.dedent(databases))
+    return tmp_path
 
 
-def test_check_release_databases_missing_file_fails(tmp_path):
-    """A MISSING databases.yaml must FAIL, not PASS.
-
-    It used to PASS, on the reading that a project with no databases has nothing to pin. But rule 4
-    is about the file that records the pinning, so the old behaviour went green exactly when the
-    file had been deleted, renamed or never written -- the case the gate exists for. A project that
-    genuinely uses no database commits the file with an empty mapping, which still passes.
-    """
+def _load(name):
     import importlib.util
-
-    spec = importlib.util.spec_from_file_location("check_release", SCRIPTS / "check_release.py")
+    sys.path.insert(0, str(SCRIPTS))
+    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
     mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod                # dataclasses resolve their module through sys.modules
     spec.loader.exec_module(mod)
-
-    absent = tmp_path / "databases.yaml"
-    status, detail = mod.databases_status(absent)
-    assert status == "FAIL", f"a missing databases.yaml passed the gate: {detail}"
-    assert "missing" in detail.lower()
-
-    # The deliberate "no databases" case is still a pass, so the stricter rule does not force
-    # every project to invent a database entry.
-    absent.write_text("databases: {}\n")
-    assert mod.databases_status(absent)[0] == "PASS"
+    return mod
 
 
-def test_check_release_databases_names_the_offending_key(tmp_path):
-    """The failure detail names the dotted key, so the report says what to go and fill.
-
-    A bare count ("FILL_ME in 2 value(s)") sends the reader back to grep the file, and grep is what
-    reported the comment-matching false failure this gate was already fixed for once.
+PINNED = """\
+    # Claude must ask the user rather than guess any FILL_ME value (lab rule 4).
+    databases:
+      agora2: {name: "AGORA2", version: "v2.0.1", path: "db/agora2.qza", sha256: "abc123"}
     """
-    import importlib.util
-    import textwrap
 
-    spec = importlib.util.spec_from_file_location("check_release", SCRIPTS / "check_release.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
 
-    db = tmp_path / "databases.yaml"
-    db.write_text(textwrap.dedent("""\
-        databases:
-          agora2: {version: "v2.0.1", sha256: "FILL_ME"}
-          silva:  {version: "FILL_ME", sha256: "def456"}
-        """))
-    status, detail = mod.databases_status(db)
-    assert status == "FAIL"
-    assert "databases.agora2.sha256" in detail, detail
-    assert "databases.silva.version" in detail, detail
+def test_db_pins_this_project_has_no_fail():
+    """This project's own pins: every declared database pinned, no undeclared database in use.
+
+    Unused entries only WARN. (That a NEW project starts with `databases: {}` is checked by the kit's
+    tests/test_new_project.sh, since a real project's file is not empty.)
+    """
+    findings = _load("db_pins").check(ROOT)
+    fails = [str(f) for f in findings if f.level == "FAIL"]
+    assert not fails, fails
+
+
+def test_db_pins_declared_and_pinned_passes_comments_ignored(tmp_path):
+    """Header comments mentioning FILL_ME must not trip the check (it reads parsed values)."""
+    root = _db_project(tmp_path, PINNED, required=["agora2"])
+    cr = _load("check_release")
+    assert cr.databases_status(root) == ("PASS", "1 declared database(s) pinned")
+
+
+@pytest.mark.parametrize("entry,field", [
+    ('agora2: {name: "AGORA2", version: "FILL_ME", path: "p", sha256: "abc"}', "agora2.version"),
+    ('agora2: {name: "AGORA2", version: "v2", path: "p"}', "agora2.sha256"),
+    ('agora2: {name: "AGORA2", version: "v2", path: "", sha256: "abc"}', "agora2.path"),
+])
+def test_db_pins_declared_but_unpinned_fails_and_names_the_field(tmp_path, entry, field):
+    root = _db_project(tmp_path, f"databases:\n  {entry}\n", required=["agora2"])
+    status, detail = _load("check_release").databases_status(root)
+    assert status == "FAIL" and field in detail, detail
+
+
+def test_db_pins_declared_without_entry_fails(tmp_path):
+    root = _db_project(tmp_path, "databases: {}\n", required=["silva"])
+    status, detail = _load("check_release").databases_status(root)
+    assert status == "FAIL" and "silva" in detail, detail
+
+
+def test_db_pins_unused_entry_warns_not_fails(tmp_path):
+    """An entry nobody declares, even an unfilled placeholder, cannot affect results: WARN, named."""
+    root = _db_project(tmp_path, PINNED + '  eggnog: {name: "eggNOG", version: "FILL_ME", path: "FILL_ME", sha256: "FILL_ME"}\n',
+                       required=["agora2"])
+    status, detail = _load("check_release").databases_status(root)
+    assert status == "WARN" and "eggnog" in detail, detail
+
+
+def test_db_pins_config_use_of_undeclared_database_fails(tmp_path):
+    """A step that names a pinned database in config but never declares it is using an unchecked DB."""
+    root = _db_project(tmp_path, PINNED, required=[], config_extra={"micom": {"model_db": "agora2"}})
+    status, detail = _load("check_release").databases_status(root)
+    assert status == "FAIL" and "micom.model_db" in detail, detail
+
+
+def test_db_pins_section_records_are_declared_like_databases(tmp_path):
+    """A top-level record such as `solver` is pinned like a database when declared."""
+    root = _db_project(tmp_path, PINNED + 'solver: {name: "cplex", version: "FILL_ME"}\n',
+                       required=["agora2", "solver"])
+    status, detail = _load("check_release").databases_status(root)
+    assert status == "FAIL" and "solver.version" in detail, detail
+
+
+def test_db_pins_missing_or_unparseable_file_fails(tmp_path):
+    """No databases.yaml FAILs: a project with no databases commits `databases: {}`, which passes."""
+    cr = _load("check_release")
+    root = _db_project(tmp_path, None)
+    status, detail = cr.databases_status(root)
+    assert status == "FAIL" and "missing" in detail.lower(), detail
+    (root / "config" / "databases.yaml").write_text("databases: [unclosed\n")
+    assert cr.databases_status(root)[0] == "FAIL"
+    (root / "config" / "databases.yaml").write_text("databases: {}\n")
+    assert cr.databases_status(root)[0] == "PASS"
+
+
+def test_db_pins_cli_exit_code(tmp_path):
+    root = _db_project(tmp_path, "databases: {}\n", required=["silva"])
+    r = subprocess.run([sys.executable, str(SCRIPTS / "db_pins.py"), "--root", str(root)],
+                       capture_output=True, text=True)
+    assert r.returncode == 1 and r.stdout.startswith("FAIL silva"), r.stdout

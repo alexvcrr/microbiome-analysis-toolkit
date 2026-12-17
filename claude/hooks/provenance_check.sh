@@ -56,9 +56,16 @@ if [ -f results/PROVENANCE.json ] && [ -d reports ]; then
   fi
 fi
 
-# 3) Unpinned databases
-if [ -f config/databases.yaml ] && sed -E 's/(^|[[:space:]])#.*$//' config/databases.yaml | grep -q 'FILL_ME'; then
-  if [ -d results ] && [ -n "$(find results -type f ! -name '.gitkeep' 2>/dev/null | head -n1)" ]; then
+# 3) Unpinned databases, judged on the databases the project declares (validation.required_databases).
+#    Entries nobody declares are not raised here: they cannot affect results, and raising them on every
+#    stop turned into noise the user had to be told to ignore. scripts/db_pins.py reports them as WARN.
+if [ -d results ] && [ -n "$(find results -type f ! -name '.gitkeep' 2>/dev/null | head -n1)" ]; then
+  if [ -f scripts/db_pins.py ]; then
+    dbfails=$(python3 scripts/db_pins.py --quiet 2>/dev/null | grep '^FAIL' | head -n 5)
+    if [ -n "$dbfails" ]; then
+      issues+="- database pins (scripts/db_pins.py) fail but results exist. Ask the user for the exact versions/checksums, or declare/remove the entries:\n$(printf '%s\n' "$dbfails" | sed 's/^/    /')\n"
+    fi
+  elif [ -f config/databases.yaml ] && sed -E 's/(^|[[:space:]])#.*$//' config/databases.yaml | grep -q 'FILL_ME'; then
     issues+="- config/databases.yaml still has FILL_ME entries but results exist. Ask the user for the exact versions/checksums.\n"
   fi
 fi

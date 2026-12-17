@@ -44,6 +44,13 @@ python3 -c "import sys, yaml; [yaml.safe_load(open(p)) for p in sys.argv[1:]]" \
   "$PROJ/config/config.yaml" "$PROJ/config/databases.yaml" \
   && pass "config/*.yaml parse" || fail "a config YAML does not parse"
 
+python3 -c "import sys, yaml; sys.exit(yaml.safe_load(open(sys.argv[1])) != {'databases': {}})" \
+  "$PROJ/config/databases.yaml" \
+  && pass "databases.yaml starts empty (databases are pinned as the plan introduces them)" \
+  || fail "databases.yaml ships placeholder entries"
+(cd "$PROJ" && python3 scripts/db_pins.py > /dev/null) \
+  && pass "db_pins passes on a fresh project" || fail "db_pins fails on a fresh project"
+
 # --- 2. Placeholder substitution, and nothing left behind -------------------------------------
 grep -q "<PROJECT NAME>" "$PROJ/CLAUDE.md" \
   && fail "CLAUDE.md still contains <PROJECT NAME>" \
