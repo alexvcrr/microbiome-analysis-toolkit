@@ -72,6 +72,8 @@ kit/
 
 ```bash
 ./install.sh                      # copies claude/ to ~/.claude and kit/ to ~/.local/share (backs up anything it replaces)
+                                  # CLAUDE.md is spliced, not replaced: only the microbiome-kit block
+                                  # changes, so your own notes outside it survive the install
 claude-new-project ~/projects/my-study
 cd ~/projects/my-study
 # fill FILL_ME (SLURM account/partition, scratch, databases); write and commit docs/analysis_plan.md
