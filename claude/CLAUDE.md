@@ -9,7 +9,7 @@ Analysis projects (those with `config/config.yaml` and `workflow/`) use this lay
 ```
 data/raw/   READ-ONLY. Never modify, move, or overwrite (enforced by permissions + hooks).
 data/meta/  Sample metadata; sample_id is the join key everywhere.
-config/     config.yaml (all parameters + seeds), databases.yaml (versions, paths, sha256).
+config/     config.yaml (all parameters + seeds), databases.yaml (each database pinned as introduced: version, path, sha256).
 workflow/   Nextflow (DSL2): main.nf, nextflow.config, modules/local/*.nf (+ modules/nf-core/),
             conf/base.config (resources/retries by label), conf/slurm.config,
             conf/envs.config (nf-core env overrides), lib/Env.groovy (ENVS: registry of the existing
@@ -33,7 +33,7 @@ New projects are created with `claude-new-project <folder>`.
    - **Register every env with its purpose** in `ENVS` in `workflow/lib/Env.groovy` (`key: [env: ..., used_for: ...]`) and in the CLAUDE.md "Environments" table (`project_envs.py check --markdown`). Processes use `conda Env.project()` or `conda Env.of('key')`; nf-core modules are pointed at a registered env in `workflow/conf/envs.config`. `project_envs.py check` (run by the launcher) enforces this.
    - **Updating an env or creating a new one: ask me first, every time.** Say what is missing, which env it would go in (or why a new env is needed), and the exact command, then wait for my answer. Installs and env changes always raise a permission prompt; never work around it (e.g. a local pip install, a `conda` line in a process).
 3. **Every parameter, threshold, and seed lives in `config/config.yaml`** (passed to Nextflow as the `-params-file`; processes read `params.*`, never literals), with a comment justifying non-default values. `nextflow.config` holds infrastructure only (executor, resources, conda), never analysis parameters.
-4. **Every database is pinned** in `config/databases.yaml` (version + sha256). If a value is `FILL_ME` or unknown, ask; never guess.
+4. **Every database is pinned as it is introduced.** `config/databases.yaml` starts empty. When the plan or config first uses a database, in the same change: add its entry (name, version, path, sha256), declare its key in `validation.required_databases` (config.yaml), and name it in the plan's Databases table. Ask the user for versions; never guess; compute sha256 with `sha256sum`. `python3 scripts/db_pins.py` judges this everywhere (VALIDATE_SAMPLES, `check_release.py`, the session hooks): a declared database that is unpinned, or a config value naming an undeclared one, fails; an entry nobody declares is a warning to remove it.
 5. **Never `cat` large files.** Use `head -n`, `wc -l`, `seqkit stats`, `biom summarize-table`, pandas `.head()`.
 6. **Results come with provenance:** after a run, `python scripts/write_provenance.py` writes `results/PROVENANCE.json`. The Stop hook checks this.
 7. **Report QC numbers, not just results:** read retention per step, % host, AGORA2 coverage, QC-RSD pass rate, features remaining after each filter.

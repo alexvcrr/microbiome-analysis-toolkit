@@ -12,7 +12,8 @@ Checks, each PASS / WARN / FAIL:
   repro_audit    reviews/*-repro-auditor.md for HEAD: "Verdict: Reproducible"
   determinism    reviews/determinism-*.tsv for the PROVENANCE commit, all outputs match
   qc             results/qc/design_report.md and gates.tsv exist; no FAIL gates
-  databases      config/databases.yaml has no FILL_ME
+  databases      every declared database (validation.required_databases) is pinned; unused entries WARN
+                 (scripts/db_pins.py; databases are pinned as the analysis introduces them)
   report_numbers no typed result numbers in reports/*.qmd|Rmd
 A waived check is reported as WAIVED with its reason (kept in the output so the waiver is visible).
 Writes reviews/release-check-<date>.md and exits 1 if anything FAILs.
@@ -29,6 +30,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from plan_hash import plan_hash, problems as plan_problems  # noqa: E402
+import db_pins  # noqa: E402
 
 
 def git(*args: str) -> str:
@@ -51,56 +53,16 @@ def same(a: str | None, b: str | None) -> bool:
     return bool(a and b) and (a.startswith(b) or b.startswith(a))
 
 
-def databases_status(db: Path) -> tuple[str, str]:
-    """Is every database pinned? Reads parsed VALUES, never the file text.
+def databases_status(root: Path = Path(".")) -> tuple[str, str]:
+    """Rule 4 gate, judged by scripts/db_pins.py on the databases the project DECLARES.
 
-    config/databases.yaml documents the convention in its header comments ("ask rather than guess
-    any FILL_ME value"), and a raw substring test over the file matched that prose, reporting a
-    fully pinned file as unpinned. A FILL_ME in a real value, at any depth, still fails; so does a
-    file that will not parse.
-
-    A MISSING databases.yaml fails. It used to pass, on the reading that a project with no
-    databases has nothing to pin -- but rule 4 is about the file that records the pinning, and a
-    release gate that goes green when that file is absent passes hardest exactly when a project has
-    deleted, renamed or never written it. A project that genuinely uses no database says so with an
-    empty mapping, which still passes.
-
-    Offending keys are NAMED (`agora2_micom.sha256`, not "1 value"), so the report says what to go
-    and fill rather than how many things are wrong.
+    Databases are pinned as they are introduced: an entry in config/databases.yaml plus its key in
+    validation.required_databases. A declared database that is not fully pinned FAILs, and so does a
+    config value naming a database nobody declared; an entry nobody declares only WARNs (remove it or
+    declare it). The file is read as data, so its header comments cannot trip the gate, and a missing or
+    unparseable file FAILs: a project with no databases commits `databases: {}`.
     """
-    if not db.exists():
-        return "FAIL", (f"{db} is missing: every database is pinned there (rule 4). A project that "
-                        "uses no database should commit the file with an empty mapping.")
-
-    def unfilled(o, trail: list[str]):
-        """Yield the dotted path of every FILL_ME value, at any depth."""
-        if isinstance(o, dict):
-            for k, v in o.items():
-                yield from unfilled(v, trail + [str(k)])
-        elif isinstance(o, (list, tuple)):
-            for i, v in enumerate(o):
-                yield from unfilled(v, trail + [str(i)])
-        elif isinstance(o, str) and "FILL_ME" in o:
-            yield ".".join(trail) or "(top level)"
-
-    text = db.read_text()
-    try:
-        import yaml
-    except ImportError:          # no hard dependency: fall back to scanning with comments stripped
-        stripped = "\n".join(re.sub(r"(?<!['\"])#.*$", "", l) for l in text.splitlines())
-        unpinned = ["FILL_ME"] if "FILL_ME" in stripped else []
-        if unpinned:
-            return "FAIL", "FILL_ME present (text scan; PyYAML not available)"
-        return "PASS", "pinned (text scan; PyYAML not available)"
-    try:
-        loaded = yaml.safe_load(text) or {}
-    except yaml.YAMLError as e:
-        return "FAIL", f"{db} does not parse: {str(e)[:120]}"
-    keys = sorted(set(unfilled(loaded, [])))
-    if keys:
-        shown = ", ".join(keys[:5]) + (f" (+{len(keys) - 5} more)" if len(keys) > 5 else "")
-        return "FAIL", f"FILL_ME in {len(keys)} value(s): {shown} (rule 4: ask, never guess)"
-    return "PASS", "pinned"
+    return db_pins.summary(db_pins.check(Path(root)))
 
 
 def main() -> int:
@@ -174,8 +136,7 @@ def main() -> int:
         fails = [l.split("\t")[0] for l in gates.read_text().splitlines()[1:] if l.rstrip().endswith("\tFAIL")]
         add("qc", "FAIL" if fails else "PASS", f"failed gates: {fails}" if fails else "gates.tsv + design_report.md present")
 
-    db = Path("config/databases.yaml")
-    status, detail = databases_status(db)
+    status, detail = databases_status(Path("."))
     add("databases", status, detail)
 
     reports = [str(p) for p in Path("reports").rglob("*") if p.suffix.lower() in {".qmd", ".rmd"}]

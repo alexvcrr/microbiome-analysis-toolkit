@@ -55,7 +55,14 @@ elif [ -f workflow/lib/Env.groovy ] && ! grep -qs 'ENVS' workflow/lib/Env.groovy
   echo "- conda envs: LEGACY setup (no ENVS registry). Do not add or re-lock workflow/envs/*.yml; use existing envs and ask the user before any env change."
 fi
 
-if [ -f config/databases.yaml ]; then
+if [ -f scripts/db_pins.py ]; then
+  echo "- databases (declared in validation.required_databases, pinned in config/databases.yaml; scripts/db_pins.py):"
+  dbout=$(python3 scripts/db_pins.py 2>/dev/null)
+  if [ -n "$dbout" ]; then printf '%s\n' "$dbout" | sed 's/^/    /'; else echo "    none declared"; fi
+  if printf '%s\n' "$dbout" | grep -q '^FAIL'; then
+    echo "  WARNING: a declared database is not pinned, or the config uses an undeclared one: ask the user for versions/checksums before using it."
+  fi
+elif [ -f config/databases.yaml ]; then
   echo "- pinned databases (config/databases.yaml):"
   python3 - <<'PY' 2>/dev/null || grep -E '^\s*version:' config/databases.yaml | head -n 12
 import yaml
