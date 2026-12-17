@@ -29,13 +29,24 @@ mkdir -p "$DIR"; DIR="$(cd "$DIR" && pwd)"
 NAME="${NAME:-$(basename "$DIR")}"
 existing=0; [ -n "$(ls -A "$DIR" 2>/dev/null)" ] && existing=1
 
-# Copy file by file so nothing is ever overwritten
+# Copy file by file so nothing is ever overwritten.
+# Generated paths are PRUNED. `find` does not know about .gitignore, so a maintainer who has ever
+# run the template's own tests or a stub run in their checkout would otherwise ship .nextflow/,
+# .nextflow.log, .pytest_cache/, __pycache__/, tests/output/ and stale logs/nextflow/ reports into
+# every new project -- measured, not hypothetical: all eight were present and copyable. The prune
+# list is explicit rather than derived from git, because the installed kit under
+# ~/.local/share/ is not a git repository.
 added=(); skipped=()
 while IFS= read -r -d '' src; do
   rel="${src#"$TEMPLATE"/}"; dst="$DIR/$rel"
   if [ -e "$dst" ]; then skipped+=("$rel"); continue; fi
   mkdir -p "$(dirname "$dst")"; cp -p "$src" "$dst"; added+=("$rel")
-done < <(find "$TEMPLATE" -type f -print0)
+done < <(find "$TEMPLATE" \
+  \( -name .git -o -name .nextflow -o -name work -o -name __pycache__ \
+     -o -name .pytest_cache -o -name output \) -prune -o \
+  -type f ! -name '.nextflow.log*' ! -name '*.pyc' \
+  ! -name 'trace_*.tsv' ! -name 'report_*.html' ! -name 'timeline_*.html' \
+  -print0)
 
 # Fill in the project name only in files we just created
 for rel in "${added[@]}"; do

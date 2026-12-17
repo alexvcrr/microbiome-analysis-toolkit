@@ -26,12 +26,12 @@ Measured, not estimated (`grep -rc <module> tests/`):
 | Layer | Files | Covered |
 |---|---|---|
 | Bootstrap | `install.sh` | behavioural test added (`tests/test_install.sh`) |
-| Bootstrap | `kit/new-project.sh` | **nothing** — 0 references in any test |
+| Bootstrap | `kit/new-project.sh` | smoke test added (`tests/test_new_project.sh`) |
 | Bootstrap | `kit/install_external_skills.sh` | **nothing** — 0 references |
 | Template scripts | `validate_samples`, `qc_gates`, `plan_hash`, `compare_outputs`, `check_release`, `check_report_numbers` | covered |
 | Template scripts | `write_provenance` | **nothing** — and rules 6 and 15 both depend on it |
 | Template scripts | `check_agora_coverage`, `check_staged_inputs`, `metabolomics_qc_filter` | **nothing** |
-| Workflow | processes in `workflow/modules/local/*.nf` | stub run only (see T2) |
+| Workflow | processes in `workflow/modules/local/*.nf` | declaration/stub parity added (`tests/test_process_outputs.py`) |
 | Enforcement | `claude/hooks/*` (5 files, 494 lines) | **nothing** |
 | Enforcement | `claude/agents/*.md`, `claude/CLAUDE.md`, skills | prose; not mechanically checkable |
 
@@ -59,8 +59,8 @@ checked *against each other*, which no amount of running either one alone achiev
 
 ## The plan, in priority order
 
-### T1. Bootstrap smoke test — `claude-new-project` end to end
-**Highest value: the script that creates every project has no test at all.**
+### T1. Bootstrap smoke test — `claude-new-project` end to end — DONE
+`tests/test_new_project.sh`. It found two real defects on its first run, below.
 Generate a project into a temp dir, then assert on the result rather than on the script:
 - every `.sh` passes `bash -n`, every `.py` passes `py_compile`
 - `git log` shows the initial commit, and `git status` is clean
@@ -79,7 +79,10 @@ Note for T1: `new-project.sh` uses `sed -i "s|...|...|"`, which is GNU-only — 
 requires an argument. An Ubuntu-only CI will never see it. If anyone in the lab runs macOS, add a
 `macos-latest` leg to the matrix; otherwise record Linux-only as a supported-platform decision.
 
-### T2. Declaration/stub parity
+### T2. Declaration/stub parity — DONE
+`kit/project-template/tests/test_process_outputs.py`, ported from the project where the defect was
+found, with its negative control.
+
 For every process in `workflow/modules/local/*.nf`, parse the `output:` block and assert that every
 literal filename it declares is written by **both** the `script:` and the `stub:` block. Parsing
 Nextflow with a regex is crude, but the failure it catches is total (the run aborts on its first
@@ -107,3 +110,27 @@ entry converts an absent check into an apparently-passing one, which is worse th
 project this came from has a documented case where populating a known-answer registry would have
 meant "a script bent to fit a harness that does not match it". Coverage of the kit's machinery is
 worth having because the tests are real, not because a counter goes up.
+
+## What T1 and T2 found on their first run
+
+Both were written against the contract, not the implementation, and both failed immediately — which
+is the argument for writing them at all.
+
+- **`new-project.sh` copied generated files into every new project.** It walked the template with
+  `find`, which knows nothing about `.gitignore`, so a maintainer who had ever run the template's
+  tests or a stub run shipped `.nextflow/`, `.nextflow.log`, `.pytest_cache/`, `__pycache__/`,
+  `tests/output/` and stale `logs/nextflow/` reports to every user. Measured: all eight were present
+  and copyable in a working checkout. The tell was an un-substituted `<project-name>` surviving in
+  the generated project — from a stub `params.yaml` that should never have been copied. Fixed by
+  pruning generated paths explicitly (not via git: the installed kit under `~/.local/share/` is not
+  a repository).
+- **The template cannot run its own default pipeline.** `DADA2_DENOISE` is wired into `main.nf`,
+  `amplicon` is in the default `steps`, and `scripts/dada2_denoise.R` **is not shipped**. A default
+  fresh project fails on its first real amplicon task. No stub run can see this, because the `stub:`
+  block never invokes the script. Left as a **pinned known defect** in both tests rather than
+  silently exempted: fixing it means shipping a DADA2 script or dropping `amplicon` from the default
+  steps, which is a maintainer's decision. Any *new* missing script still fails, and the pin fails if
+  the defect is fixed without updating it.
+
+Both are the same shape as the installer bug: a promise made in one file, checked nowhere, and
+invisible to every cheap check that did exist.

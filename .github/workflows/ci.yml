@@ -24,6 +24,10 @@ jobs:
       - name: Installer behaviour (CLAUDE.md splice preserves local notes)
         working-directory: .
         run: bash tests/test_install.sh
+
+      - name: Project scaffolding (claude-new-project end to end)
+        working-directory: .
+        run: bash tests/test_new_project.sh
       - name: Unit and known-answer tests
         run: python -m pytest tests/ -q
       - uses: actions/setup-java@v4
