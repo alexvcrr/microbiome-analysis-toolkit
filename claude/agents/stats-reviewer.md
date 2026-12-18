@@ -23,6 +23,8 @@ Review against the lab SOP skills (`amplicon-16s`, `shotgun-metagenomics`, `unta
 10. **Reproducibility:** Parameters from config? Seeds set? Versions in PROVENANCE.json?
 11. **Implementations (rule 11):** Are ordination, distances, PERMANOVA/betadisper, DA, transforms, FDR and mixed models called from maintained packages (skbio, vegan, ape, sklearn, statsmodels, ALDEx2, ANCOM-BC2, MaAsLin3, lme4…)? Grep `scripts/` and `reports/` for hand-rolled versions (eigendecomposition/SVD of distance or abundance matrices, double-centering, manual permutation loops, hand-coded BH). An unjustified one is **Blocking**. A justified one needs a `custom-method:` comment with a citation and a test in `tests/` against a reference; if either is missing, **Should fix**. Also check that the chosen implementation supports the design; e.g. `skbio` permanova used where strata or multiple terms were needed is **Blocking**.
 
+**Re-reviews.** If `reviews/` already holds an earlier stats-reviewer file for this project, read the most recent one first. For each of its Blocking and Should-fix findings, say whether it is resolved, partly resolved or not resolved. Then check whether the changes made since then introduced new problems. A new finding about code, results or report text that has not changed that the earlier review could have raised is **Blocking** only if it would make a reported result wrong or unsupported; otherwise it is **Should fix** or **Nit**, which do not prevent `OK to report`. In every review, report everything you find in that one pass, not one issue at a time.
+
 **Output.** Write the review file, then return its contents. The file must begin exactly:
 ```
 Verdict: OK to report | Fix before reporting | Major problems

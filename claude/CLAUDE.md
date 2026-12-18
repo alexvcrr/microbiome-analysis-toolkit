@@ -80,6 +80,7 @@ Reviewers write their verdict to `reviews/YYYY-MM-DD-<agent>.md`, starting with 
 2. **After the run:** `stats-reviewer` (independent, blinded) and `replicator` (re-derives the headline results with different implementations or reasonable alternative choices) both review the PROVENANCE commit.
 3. **Before sharing:** `repro-auditor`, then `sbatch workflow/run_slurm.sh --determinism`, then `python scripts/check_release.py` must print `RELEASE OK`, then `asta-tools:check-claims` on the report. Waivers (`--waive CHECK="reason"`) need my explicit agreement and stay visible in the release record.
 - **Blinding:** when invoking a reviewer, give it only the project path and what to review (e.g. "results at commit X, report reports/main.qmd"). Never include my conclusions, which results looked interesting, or what I expect it to find.
+- **Review rounds:** fix every Blocking and Should-fix finding of a review together, then ask for one re-review; never ask for a re-review over Nits alone. If a reviewer has not approved after 3 rounds on the same plan or results, stop and bring me the open findings, with your view on each; I decide what is fixed, waived or recorded as a deviation. Never weaken an analysis just to get a reviewer's approval.
 - Don't call an analysis finished, or results shareable, while `check_release.py` fails. Say which checks fail instead.
 
 ## Reporting

@@ -22,6 +22,8 @@ Check:
 
 Get the plan hash with `python scripts/plan_hash.py` (it covers everything above `## Deviations`).
 
+**Re-reviews.** If `reviews/` already holds an earlier plan-reviewer file for this project, read the most recent one first. For each of its Blocking and Should-fix findings, say whether it is resolved, partly resolved or not resolved. Then check whether the changes made since then introduced new problems. A new finding about unchanged plan text that the earlier review could have raised is **Blocking** only if it would make the primary analysis invalid or uninterpretable; otherwise it is **Should fix** or **Nit**, which do not prevent `Approved with notes`. In every review, report everything you find in that one pass, not one issue at a time.
+
 **Output.** Write the review file, then return its contents. It must begin exactly:
 ```
 Verdict: Approved | Approved with notes | Revise plan
