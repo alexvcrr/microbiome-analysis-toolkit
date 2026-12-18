@@ -46,7 +46,8 @@ $untracked
 Commit first (or pass --allow-dirty for a debugging run)."
   fi
 fi
-echo "ok   git: $(git rev-parse --short HEAD)"
+LAUNCH_COMMIT=$(git rev-parse HEAD)   # provenance records this, not HEAD when the run ends (commits may follow)
+echo "ok   git: ${LAUNCH_COMMIT:0:7}"
 
 # 2. Pre-registered analysis plan, approved by the plan-reviewer agent.
 python3 scripts/plan_hash.py --check || fail "docs/analysis_plan.md is not ready (see above)"
@@ -104,7 +105,9 @@ export PYTHONHASHSEED=0
 if [ "$MODE" = determinism ]; then
   head=$(git rev-parse HEAD)
   prov=$(python3 -c "import json;print(json.load(open('results/PROVENANCE.json'))['git']['commit'])" 2>/dev/null || true)
-  [ "$prov" = "$head" ] || fail "results/PROVENANCE.json is not from HEAD; run the pipeline at this commit first"
+  # results must come from HEAD's code: same commit, or later commits that change no code (docs, reviews, reports)
+  [ -n "$prov" ] && python3 scripts/write_provenance.py --code-diff "$prov" "$head" >/dev/null \
+    || fail "results/PROVENANCE.json ($prov) is not from HEAD's code; run the pipeline at this commit first"
   ts=$(date +%Y%m%d-%H%M%S); D="logs/determinism/$ts"; mkdir -p "$D"
   read -r steps outputs < <(python3 -c "import yaml,json;d=yaml.safe_load(open('config/config.yaml'))['determinism'];print(json.dumps(d['steps']).replace(' ',''), ' '.join(d['outputs']))")
   python3 scripts/make_params.py config/config.yaml "$D/params.yaml" "outdir=$D/results" "logdir=$D/logs" "steps=$steps"
@@ -121,4 +124,4 @@ nextflow run workflow/main.nf \
   "${NF_ARGS[@]}"
 
 # Provenance for every successful run (CLAUDE.md rule 6).
-python3 scripts/write_provenance.py
+python3 scripts/write_provenance.py --launch-commit "$LAUNCH_COMMIT"

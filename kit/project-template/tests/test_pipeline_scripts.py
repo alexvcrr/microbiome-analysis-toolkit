@@ -133,6 +133,50 @@ def test_plan_hash_ignores_deviations(tmp_path):
     assert plan_hash(p) != h
 
 
+def _git_repo(path: Path) -> callable:
+    def git(*a):
+        return subprocess.run(["git", *a], cwd=path, capture_output=True, text=True, check=True).stdout.strip()
+    git("init", "-q")
+    git("config", "user.email", "t@example.org"); git("config", "user.name", "t")
+    return git
+
+
+def test_freeze_commit_is_the_commit_of_the_current_plan_body(tmp_path, monkeypatch):
+    # The scaffold adds a template plan long before the real one: the freeze commit must be the commit where the
+    # current body first appears, and appending a deviation must not move it.
+    sys.path.insert(0, str(SCRIPTS))
+    import plan_hash as ph
+    git = _git_repo(tmp_path)
+    plan = tmp_path / "docs" / "analysis_plan.md"; plan.parent.mkdir()
+    plan.write_text("# Plan\nPrimary: <fill me>\n\n## Deviations\n"); git("add", "."); git("commit", "-qm", "scaffold")
+    plan.write_text("# Plan\nPrimary: X\n\n## Deviations\n"); git("commit", "-qam", "real plan")
+    real = git("rev-parse", "HEAD")
+    plan.write_text("# Plan\nPrimary: X\n\n## Deviations\n- 2026-01-01: Y\n"); git("commit", "-qam", "deviation")
+    monkeypatch.chdir(tmp_path)
+    assert ph.freeze_commit(Path("docs/analysis_plan.md")) == real
+
+
+def test_code_diff_ignores_write_ups_but_not_code(tmp_path, monkeypatch):
+    # Provenance maps results to the launch commit; later commits that change only docs/reviews/reports/results
+    # keep that mapping valid, a script change does not.
+    sys.path.insert(0, str(SCRIPTS))
+    import write_provenance as wp
+    git = _git_repo(tmp_path)
+    for d in ("docs", "scripts", "results"):
+        (tmp_path / d).mkdir()
+    (tmp_path / "scripts" / "a.py").write_text("x = 1\n"); git("add", "."); git("commit", "-qm", "launch")
+    launch = git("rev-parse", "HEAD")
+    (tmp_path / "docs" / "memo.md").write_text("notes\n"); (tmp_path / "results" / "PROVENANCE.json").write_text("{}\n")
+    git("add", "."); git("commit", "-qm", "docs + provenance")
+    monkeypatch.chdir(tmp_path)
+    assert wp.code_diff(launch, git("rev-parse", "HEAD")) == []
+    (tmp_path / "scripts" / "a.py").write_text("x = 2\n"); git("commit", "-qam", "code")
+    assert wp.code_diff(launch, git("rev-parse", "HEAD")) == ["scripts/a.py"]
+    r = subprocess.run([sys.executable, str(SCRIPTS / "write_provenance.py"), "--code-diff", launch, "HEAD"],
+                       cwd=tmp_path, capture_output=True, text=True)
+    assert r.returncode == 1 and "scripts/a.py" in r.stdout
+
+
 def test_compare_outputs(tmp_path):
     for d, txt in (("a", "1"), ("b", "1")):
         (tmp_path / d).mkdir()
