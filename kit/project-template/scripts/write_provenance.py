@@ -2,8 +2,14 @@
 """Write results/PROVENANCE.json: git state, config hash, pinned databases, conda env exports,
 tool versions, and checksums of every file under results/.
 
-Usage: python scripts/write_provenance.py [--results results] [--max-hash-mb 500]
+Usage: python scripts/write_provenance.py [--results results] [--max-hash-mb 500] [--launch-commit SHA]
+       python scripts/write_provenance.py --code-diff A B   exit 1 if code differs between commits A and B
 Files larger than --max-hash-mb are recorded with size + mtime instead of sha256.
+
+--launch-commit: the commit the run was launched from (workflow/run_slurm.sh passes it). git.commit records it,
+not HEAD at write time, because a long run can outlive later commits. git.changed_since_launch lists the files that
+differ between the two, and git.code_changed_since_launch says whether any of them is code (anything outside
+NON_CODE_PREFIXES): if so, the results do not map cleanly to either commit, and check_release.py fails.
 """
 from __future__ import annotations
 
@@ -42,6 +48,22 @@ def used_envs() -> dict[str, str]:
     return {Path(n).name: str(resolve(n)) for n in sorted(names)}
 
 
+# Paths whose changes cannot alter results: write-ups, reviews, reports, run outputs and logs.
+NON_CODE_PREFIXES = ("docs/", "reviews/", "reports/", "results/", "logs/", "README", "CLAUDE.md")
+
+
+def changed_files(a: str, b: str) -> list[str] | None:
+    """Files that differ between commits a and b (None if git cannot compare them)."""
+    out = sh("git", "diff", "--name-only", a, b)
+    return None if out is None else [x for x in out.splitlines() if x]
+
+
+def code_diff(a: str, b: str) -> list[str] | None:
+    """Changed files between a and b that are code (not under NON_CODE_PREFIXES); None if git cannot compare."""
+    ch = changed_files(a, b)
+    return None if ch is None else [x for x in ch if not x.startswith(NON_CODE_PREFIXES)]
+
+
 def sha256(path: Path, chunk: int = 1 << 20) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -65,20 +87,39 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--results", default="results")
     ap.add_argument("--max-hash-mb", type=float, default=500)
+    ap.add_argument("--launch-commit", default=None, help="commit the run was launched from (run_slurm.sh)")
+    ap.add_argument("--code-diff", nargs=2, metavar=("A", "B"), help="exit 1 if code differs between A and B")
     args = ap.parse_args()
+    if args.code_diff:
+        d = code_diff(*args.code_diff)
+        if d is None:
+            print(f"cannot compare {args.code_diff}", file=sys.stderr)
+            return 1
+        print("\n".join(d))
+        return 1 if d else 0
 
     results = Path(args.results)
     results.mkdir(parents=True, exist_ok=True)
     out = results / "PROVENANCE.json"
 
     status = sh("git", "status", "--porcelain", "--untracked-files=no")
+    head = sh("git", "rev-parse", "HEAD")
+    launch = sh("git", "rev-parse", args.launch_commit) if args.launch_commit else None
+    if args.launch_commit and not launch:
+        print(f"ERROR: --launch-commit {args.launch_commit} is not a commit", file=sys.stderr)
+        return 1
+    changed = changed_files(launch, head) if launch and launch != head else []
+    code = code_diff(launch, head) if launch and launch != head else []
     record = {
         "timestamp": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "host": platform.node(),
         "platform": platform.platform(),
         "python": sys.version.split()[0],
         "git": {
-            "commit": sh("git", "rev-parse", "HEAD"),
+            "commit": launch or head,
+            "head_at_write": head,
+            "changed_since_launch": changed,
+            "code_changed_since_launch": bool(code) if code is not None else None,
             "branch": sh("git", "branch", "--show-current"),
             "dirty": bool(status) if status is not None else None,
             "dirty_files": status.splitlines() if status else [],
@@ -157,6 +198,9 @@ def main() -> int:
 
     out.write_text(json.dumps(record, indent=2, default=str) + "\n")
     print(f"wrote {out}: {len(record['outputs'])} outputs, commit {record['git']['commit']}, dirty={record['git']['dirty']}")
+    if record["git"]["code_changed_since_launch"]:
+        print(f"WARNING: code changed between the launch commit and HEAD: {code}; these results map to neither "
+              "commit cleanly. Re-run before release.", file=sys.stderr)
     if record["git"]["dirty"]:
         print("WARNING: working tree has uncommitted changes; commit them so results map to a commit.", file=sys.stderr)
     return 0

@@ -87,9 +87,18 @@ def main() -> int:
     pj = Path("results/PROVENANCE.json")
     if pj.exists():
         prov = json.loads(pj.read_text())
-        prov_commit = (prov.get("git") or {}).get("commit")
-        ok = same(prov_commit, head) and not (prov.get("git") or {}).get("dirty")
-        add("provenance", "PASS" if ok else "FAIL", f"commit {str(prov_commit)[:10]} dirty={prov.get('git', {}).get('dirty')} HEAD {head[:10]}")
+        pg = prov.get("git") or {}
+        prov_commit = pg.get("commit")
+        # results map to their launch commit; later commits are fine if they change no code (docs, reviews,
+        # reports, results). Code that changed during the run, or since, fails.
+        from write_provenance import code_diff
+        diff = [] if same(prov_commit, head) else code_diff(str(prov_commit), head)
+        ok = (diff == [] and not pg.get("dirty") and not pg.get("code_changed_since_launch"))
+        why = (f"commit {str(prov_commit)[:10]} dirty={pg.get('dirty')} HEAD {head[:10]}"
+               + (f"; code changed since: {diff[:5]}" if diff else "")
+               + ("; code changed during the run" if pg.get("code_changed_since_launch") else "")
+               + ("; cannot compare commits" if diff is None else ""))
+        add("provenance", "PASS" if ok else "FAIL", why)
     else:
         add("provenance", "FAIL", "results/PROVENANCE.json missing")
 

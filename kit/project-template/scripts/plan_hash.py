@@ -4,7 +4,8 @@
   python scripts/plan_hash.py                 print sha256 of the plan body
   python scripts/plan_hash.py --check         exit 1 if the plan still has <placeholders>, is not
                                               committed, or has uncommitted edits
-  python scripts/plan_hash.py --freeze-commit print the first commit that added the plan
+  python scripts/plan_hash.py --freeze-commit print the first commit whose plan body equals the current one
+                                              (the commit the approved plan was frozen at)
   python scripts/plan_hash.py --require-approval
                                               exit 1 unless a reviews/*-plan-reviewer.md with
                                               'Verdict: Approved' carries this plan_sha256
@@ -39,8 +40,15 @@ def git(*args: str) -> str:
 
 
 def freeze_commit(path: Path = PLAN) -> str:
-    out = git("log", "--diff-filter=A", "--format=%H", "--", str(path))
-    return out.splitlines()[-1] if out else ""
+    """Oldest commit at which the committed plan body equals the current body: the commit the approved plan was
+    frozen at. Deviations appended later leave the body (and so this commit) unchanged. Not the commit that added
+    the file: a scaffolded project adds the template plan long before the real one is written. '' if none."""
+    cur = plan_hash(path)
+    for c in reversed(git("log", "--format=%H", "--", str(path)).splitlines()):   # oldest first
+        text = subprocess.run(["git", "show", f"{c}:{path.as_posix()}"], capture_output=True, text=True).stdout
+        if text and hashlib.sha256(body(text).encode()).hexdigest() == cur:
+            return c
+    return ""
 
 
 def problems(path: Path = PLAN) -> list[str]:
