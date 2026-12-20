@@ -102,6 +102,14 @@ export NXF_ANSI_LOG=false
 export NXF_OPTS="${NXF_OPTS:--Xms1g -Xmx6g}"   # head-job JVM must fit in --mem above
 export PYTHONHASHSEED=0
 
+# Nextflow activates the registered existing envs with conda; batch shells may not have run conda's shell setup
+if ! command -v conda >/dev/null 2>&1; then
+  for c in "${CONDA_EXE:+$(dirname "$(dirname "$CONDA_EXE")")}" "$HOME/miniforge3" "$HOME/miniconda3" "$HOME/anaconda3"; do
+    [ -n "$c" ] && [ -f "$c/etc/profile.d/conda.sh" ] && { source "$c/etc/profile.d/conda.sh"; break; }
+  done
+fi
+command -v conda >/dev/null 2>&1 || fail "conda not found on PATH (needed to activate process envs)"
+
 if [ "$MODE" = determinism ]; then
   head=$(git rev-parse HEAD)
   prov=$(python3 -c "import json;print(json.load(open('results/PROVENANCE.json'))['git']['commit'])" 2>/dev/null || true)
@@ -117,10 +125,14 @@ if [ "$MODE" = determinism ]; then
   exit $?
 fi
 
+# -resume picks the session of the newest run in .nextflow/history. tests/run_stub_test.sh keeps its stub run out of
+# that history, so this is the last real run. NXF_RESUME_ID=<session id> resumes a given session instead (e.g. one
+# whose newest history entry is a stub run from before that fix).
+RESUME=(-resume); [ -n "${NXF_RESUME_ID:-}" ] && RESUME=(-resume "$NXF_RESUME_ID")
 nextflow run workflow/main.nf \
   -profile slurm \
   -params-file config/config.yaml \
-  -resume \
+  "${RESUME[@]}" \
   "${NF_ARGS[@]}"
 
 # Provenance for every successful run (CLAUDE.md rule 6).

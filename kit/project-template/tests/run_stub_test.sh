@@ -22,6 +22,11 @@ python3 scripts/make_params.py config/config.yaml "$T/params.yaml" \
   "micom.agora2_manifest=$T/fixtures/manifest.csv" "controls.taxon_table=$T/fixtures/taxa.tsv" \
   "controls.expected_mock=$T/fixtures/mock_expected.tsv" 'steps=["amplicon","micom","controls"]'
 
+# Keep the stub run out of .nextflow/history: the real launch's -resume takes the newest session there, and a stub
+# session has no cached real tasks, so the next real run would recompute everything.
+H=.nextflow/history; HB="$T/history.bak"
+if [ -f "$H" ]; then cp -p "$H" "$HB"; trap 'cp -p "$HB" "$H"' EXIT; else trap 'rm -f "$H"' EXIT; fi
+
 NXF_STUB_NO_ENV=1 NXF_ANSI_LOG=false nextflow -q run workflow/main.nf -params-file "$T/params.yaml" -profile test -stub-run \
   --outdir "$T/results" --logdir "$T/logs"
 
