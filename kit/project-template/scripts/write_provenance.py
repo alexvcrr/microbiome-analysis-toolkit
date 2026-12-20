@@ -178,11 +178,19 @@ def main() -> int:
     for name, cmd in {
         "nextflow": ["nextflow", "-version"],
         "conda": ["conda", "--version"],
-        "R": ["R", "--version"],
     }.items():
         v = sh(*cmd)
         if v:
-            record["tools"][name] = v.splitlines()[0]
+            # nextflow -version prints an ASCII banner first: keep the line that holds the version
+            lines = [ln.strip() for ln in v.splitlines() if ln.strip()]
+            record["tools"][name] = next((ln for ln in lines if "version" in ln.lower()), lines[0])
+    # R as the pipeline uses it: the R of each registered env that has one, not whatever R is on PATH here
+    for env, path in used_envs().items():
+        r = Path(path) / "bin" / "R"
+        if r.exists():
+            v = sh(str(r), "--version")
+            if v:
+                record["tools"][f"R ({env})"] = v.splitlines()[0]
 
     limit = args.max_hash_mb * 1024 * 1024
     for f in sorted(p for p in results.rglob("*") if p.is_file()):
