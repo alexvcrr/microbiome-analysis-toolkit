@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import sys
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 
 PIN_FIELDS = ("version", "path", "sha256")
@@ -106,7 +107,54 @@ def declared(config: dict) -> list[str]:
     return list(((config.get("validation") or {}).get("required_databases")) or [])
 
 
-def check(root: Path = Path("."), config: dict | None = None) -> list[Finding]:
+
+def _sha256(path: Path, chunk: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for block in iter(lambda: fh.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def _verify_entry(root: Path, key: str, entry: dict, is_db: bool, config: dict, verify: bool) -> Finding:
+    """An entry is only 'pinned' once its file has been found, and hashed when asked.
+
+    Three honest outcomes. The bare "pinned" this replaces was the defect as much as the missing
+    hash: it said "pinned" when all it had established was three non-empty strings, which is what
+    stopped anyone looking (lessons.md 2026-12-22).
+
+      FAIL  path not found / sha256 mismatch
+      PASS  "... NOT VERIFIED (<reason>)"   deliberately unhashable, or cheap mode
+      PASS  "... sha256 matches"            found and hashed
+    """
+    version = str(entry.get("version", ""))
+    tail = f" ({version})" if version else ""
+    if not is_db:                 # a pinned record outside the `databases:` mapping, e.g. solver
+        return Finding("PASS", key, f"pinned{tail}, not a file: contents NOT VERIFIED")
+    p = Path(str(entry["path"]))
+    p = p if p.is_absolute() else root / p
+    if not p.exists():
+        return Finding("FAIL", key, f"path not found: {p} (the pin names a file that is not there)")
+    if p.is_dir():
+        return Finding("PASS", key, f"pinned{tail}, path is a directory: contents NOT VERIFIED "
+                                    "(sha256 should be of a tarball or index file)")
+    limit = float((config.get("validation") or {}).get("max_db_hash_gb", 50)) * 1024 ** 3
+    size_gb = p.stat().st_size / 1024 ** 3
+    if p.stat().st_size > limit:
+        return Finding("PASS", key, f"pinned{tail}, {size_gb:.1f} GB is over max_db_hash_gb: "
+                                    "contents NOT VERIFIED")
+    if not verify:
+        return Finding("PASS", key, f"fields present{tail}, contents NOT VERIFIED "
+                                    "(run with --verify to hash)")
+    got = _sha256(p)
+    if got != str(entry["sha256"]):
+        return Finding("FAIL", key, f"sha256 mismatch: pinned {str(entry['sha256'])[:16]}..., "
+                                    f"file is {got[:16]}... ({p})")
+    return Finding("PASS", key, f"pinned{tail}, sha256 matches")
+
+
+def check(root: Path = Path("."), config: dict | None = None,
+          verify: bool = False) -> list[Finding]:
     db, config, findings = load(root, config)
     if db is None:
         return findings
@@ -128,7 +176,7 @@ def check(root: Path = Path("."), config: dict | None = None) -> list[Finding]:
             findings.append(Finding("FAIL", key, f"declared but not pinned: {', '.join(f'{key}.{b}' for b in bad)} "
                                     "(ask the user for the version; compute sha256; never guess)"))
         else:
-            findings.append(Finding("PASS", key, f"pinned ({entry.get('version', '')})".replace(" ()", "")))
+            findings.append(_verify_entry(root, key, entry, key in entries, config, verify))
 
     # A config value that names a database key: the step uses that database, so it must be declared.
     known = set(entries) | set(sections)
@@ -165,8 +213,10 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--quiet", action="store_true", help="print only FAIL and WARN lines")
     ap.add_argument("--root", default=".")
+    ap.add_argument("--verify", action="store_true",
+                    help="also hash every pinned file and FAIL on a mismatch (check_release does this)")
     a = ap.parse_args()
-    findings = check(Path(a.root))
+    findings = check(Path(a.root), verify=a.verify)
     for f in findings:
         if not a.quiet or f.level != "PASS":
             print(f)
