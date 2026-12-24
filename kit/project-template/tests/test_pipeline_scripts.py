@@ -271,7 +271,25 @@ def _db_project(tmp_path, databases: str, required=(), config_extra: dict | None
     cfg = {"validation": {"required_databases": list(required)}, **(config_extra or {})}
     (tmp_path / "config" / "config.yaml").write_text(yaml.safe_dump(cfg))
     if databases is not None:
-        (tmp_path / "config" / "databases.yaml").write_text(textwrap.dedent(databases))
+        text = textwrap.dedent(databases)
+        # db_pins now STATS every pinned path and hashes it under --verify, so a fixture that names a
+        # file which was never created is a genuine FAIL. Materialise the pinned files and substitute
+        # the real digest for the placeholder, by TEXT replacement so the header comment survives --
+        # test_db_pins_declared_and_pinned_passes_comments_ignored exists to check that comment, and
+        # re-serialising the YAML would delete it and make that test vacuous (lab rule 19).
+        import hashlib
+        for entry in (yaml.safe_load(text) or {}).get("databases", {}).values():
+            if not isinstance(entry, dict):
+                continue
+            rel = str(entry.get("path") or "")
+            if not rel.strip() or "FILL_ME" in rel:
+                continue                       # deliberately unpinned: the field check FAILs first
+            f = tmp_path / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(b"test-db-fixture")
+            text = text.replace(f'sha256: "{entry.get("sha256")}"',
+                                f'sha256: "{hashlib.sha256(b"test-db-fixture").hexdigest()}"')
+        (tmp_path / "config" / "databases.yaml").write_text(text)
     return tmp_path
 
 
@@ -367,3 +385,35 @@ def test_db_pins_cli_exit_code(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPTS / "db_pins.py"), "--root", str(root)],
                        capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout.startswith("FAIL silva"), r.stdout
+def test_db_pins_missing_file_fails_even_without_verify(tmp_path):
+    """A pin naming a file that is not there is a FAIL, cheaply: a stat costs nothing, so the
+    session hooks catch it too. This is the defect of 2026-12-22: db_pins reported `PASS ... pinned`
+    for three non-empty strings, having never looked at the file."""
+    root = _db_project(tmp_path, PINNED, required=["agora2"])
+    (root / "db" / "agora2.qza").unlink()
+    status, detail = _load("check_release").databases_status(root)
+    assert status == "FAIL" and "path not found" in detail, detail
+
+
+def test_db_pins_sha256_mismatch_fails_under_verify_only(tmp_path):
+    """A corrupted or swapped file FAILs under --verify, and is reported as NOT VERIFIED without it.
+    check_release uses verify=True, so a release cannot pass on an archive that has changed."""
+    import db_pins as _dbp  # noqa: F401  (ensures the module path is importable)
+    root = _db_project(tmp_path, PINNED, required=["agora2"])
+    (root / "db" / "agora2.qza").write_bytes(b"swapped-out-from-under-us")
+    dbp = _load("db_pins")
+    verified = dbp.summary(dbp.check(root, verify=True))
+    cheap = dbp.summary(dbp.check(root, verify=False))
+    assert verified[0] == "FAIL" and "sha256 mismatch" in verified[1], verified
+    assert cheap[0] == "PASS" and "NOT VERIFIED" in str(dbp.check(root)[0]), cheap
+
+
+def test_db_pins_section_record_is_reported_as_not_content_verified(tmp_path):
+    """`solver` and friends live outside the `databases:` mapping, so no file can be hashed. Say so
+    explicitly rather than printing a bare PASS: validate_samples used to skip these in silence,
+    under a comment asserting a FAIL that db_pins had never recorded."""
+    root = _db_project(tmp_path, PINNED + 'solver: {name: "cplex", version: "20.1"}\n',
+                       required=["agora2", "solver"])
+    dbp = _load("db_pins")
+    solver = [f for f in dbp.check(root, verify=True) if f.key == "solver"]
+    assert solver and solver[0].level == "PASS" and "NOT VERIFIED" in solver[0].message, solver

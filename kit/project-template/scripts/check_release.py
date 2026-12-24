@@ -62,7 +62,7 @@ def databases_status(root: Path = Path(".")) -> tuple[str, str]:
     declare it). The file is read as data, so its header comments cannot trip the gate, and a missing or
     unparseable file FAILs: a project with no databases commits `databases: {}`.
     """
-    return db_pins.summary(db_pins.check(Path(root)))
+    return db_pins.summary(db_pins.check(Path(root), verify=True))
 
 
 def main() -> int:
