@@ -82,22 +82,56 @@ def test_validate_checksum_mismatch(tmp_path):
     assert v["raw_checksums"] == "FAIL"
 
 
-def gate_setup(tmp, gates, max_drop=0.5):
+def gate_setup(tmp, gates, max_drop=0.5, min_reads=5000):
     (tmp / "tables").mkdir()
     pd.DataFrame({"sample_id": ["S1", "S2", "S3", "S4"], "nonchim": [9000, 100, 8000, 7000]}).to_csv(tmp / "tables/read_tracking.tsv", sep="\t", index=False)
     pd.DataFrame({"sample_id": ["S1", "S2", "S3", "S4"]}).to_csv(tmp / "samples.tsv", sep="\t", index=False)
-    (tmp / "params.json").write_text(json.dumps({"amplicon": {"min_reads": 5000}, "qc": {"max_drop_fraction": max_drop, "gates": gates}}))
+    (tmp / "params.json").write_text(json.dumps({"amplicon": {"min_reads": min_reads}, "qc": {"max_drop_fraction": max_drop, "gates": gates}}))
     return run("qc_gates.py", "--params", tmp / "params.json", "--samples", tmp / "samples.tsv", "--tables", tmp / "tables", "--outdir", tmp)
 
 
 def test_qc_gates_drop_and_fail(tmp_path):
+    # The absent gate is marked optional: a gate is allowed not to run only when that is declared.
     g = [{"name": "min_reads", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold_key": "amplicon.min_reads", "action": "drop"},
-         {"name": "absent", "table": "nope.tsv", "column": "x", "op": ">=", "threshold": 1, "action": "fail"}]
+         {"name": "absent", "table": "nope.tsv", "column": "x", "op": ">=", "threshold": 1, "action": "fail", "optional": True}]
     r = gate_setup(tmp_path, g)
     assert r.returncode == 0, r.stderr
     gates = pd.read_csv(tmp_path / "gates.tsv", sep="\t").set_index("gate")
     assert gates.loc["min_reads", "status"] == "dropped" and gates.loc["absent", "status"] == "not_run"
     assert pd.read_csv(tmp_path / "passing_samples.tsv", sep="\t")["sample_id"].tolist() == ["S1", "S3", "S4"]
+
+
+def test_qc_gates_missing_table_is_not_a_pass(tmp_path):
+    """A gate whose metric table never arrived must fail, not report a silent pass.
+
+    This is the behaviour the previous version of test_qc_gates_drop_and_fail asserted was correct:
+    exit 0 with status "not_run" for a `fail` gate pointing at a table that does not exist.
+    """
+    g = [{"name": "absent", "table": "nope.tsv", "column": "x", "op": ">=", "threshold": 1, "action": "fail"}]
+    r = gate_setup(tmp_path, g)
+    assert r.returncode == 1, "a fail gate with no metric table must not exit 0"
+    gates = pd.read_csv(tmp_path / "gates.tsv", sep="\t").set_index("gate")
+    assert gates.loc["absent", "status"] == "FAIL_TABLE_MISSING"
+
+
+def test_qc_gates_missing_table_fails_for_drop_gates_too(tmp_path):
+    g = [{"name": "absent_drop", "table": "nope.tsv", "column": "x", "op": ">=", "threshold": 1, "action": "drop"}]
+    assert gate_setup(tmp_path, g).returncode == 1
+
+
+def test_qc_gates_null_threshold_is_not_a_pass(tmp_path):
+    """threshold_key resolves to an explicit null: the threshold exists in config but was never set.
+
+    This is a real configuration state, not a hypothetical -- a parameter deliberately left `null`
+    pending an analysis decision (a tradeoff awaiting its selection run, say) resolves to None here.
+    A gate that cannot evaluate its threshold must not report a pass. (A key that is absent
+    altogether already raises KeyError and exits non-zero, so that path was never silent.)
+    """
+    g = [{"name": "unset", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold_key": "amplicon.min_reads", "action": "fail"}]
+    r = gate_setup(tmp_path, g, min_reads=None)
+    assert r.returncode == 1, "a gate with no threshold must not exit 0"
+    gates = pd.read_csv(tmp_path / "gates.tsv", sep="\t").set_index("gate")
+    assert gates.loc["unset", "status"] == "FAIL_NO_THRESHOLD"
 
 
 def test_qc_gates_max_drop_fraction(tmp_path):

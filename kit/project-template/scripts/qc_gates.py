@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Apply the QC gates declared in config (qc.gates) to per-step metric tables.
 
-Each gate: {name, table, column, op, threshold | threshold_key, action, [aggregate]}
+Each gate: {name, table, column, op, threshold | threshold_key, action, [aggregate], [optional]}
   table          basename of a metrics TSV emitted by a pipeline step (sample_id column, or first column)
   op             >=  >  <=  <
   threshold_key  dotted key into params, so the SOP threshold lives in one place (e.g. amplicon.min_reads)
@@ -9,9 +9,14 @@ Each gate: {name, table, column, op, threshold | threshold_key, action, [aggrega
                  fail  - any failure stops the pipeline
                  warn  - recorded only
   aggregate      optional median | mean | min | max: test one run-level value instead of each sample
+  optional       true if this gate is allowed NOT to run (its metric table may legitimately be
+                 absent, e.g. controls that do not exist). Default false: a gate whose table is
+                 missing, or whose threshold resolves to null, is a hard failure, because a gate
+                 that did not run is not a pass (rule 19).
 
 Writes gates.tsv (one row per gate, with failing samples) and passing_samples.tsv. Exits 1 if a
-'fail' gate fails or drop gates remove more than qc.max_drop_fraction of samples.
+'fail' gate fails, a non-optional gate could not run, or drop gates remove more than
+qc.max_drop_fraction of samples.
 """
 from __future__ import annotations
 
@@ -54,8 +59,21 @@ def main() -> int:
                "threshold": thr, "action": g["action"], "aggregate": g.get("aggregate", ""),
                "n_tested": 0, "n_failed": 0, "value": "", "failed_samples": "", "status": "not_run"}
         path = Path(args.tables) / g["table"]
+        # A gate that did not run is NOT a pass (rule 19). A missing metric table or a null threshold
+        # used to leave status "not_run"/"no_threshold" while the script still exited 0 and printed
+        # "N/N samples pass all gates", so a typo in a table name, a process that failed to emit its
+        # output, or a renamed output silently disabled the gate -- and the green run then read as
+        # evidence the gate had passed. Declare `optional: true` on gates that are genuinely allowed
+        # not to run (controls that may not exist, rule 14); anything else is now a hard failure.
+        optional = bool(g.get("optional", False))
         if thr is None:
-            row["status"] = "no_threshold"
+            row["status"] = "no_threshold" if optional else "FAIL_NO_THRESHOLD"
+            if not optional:
+                hard_fail = True
+        elif not path.exists():
+            row["status"] = "not_run" if optional else "FAIL_TABLE_MISSING"
+            if not optional:
+                hard_fail = True
         elif path.exists():
             t = pd.read_csv(path, sep="\t")
             sid = "sample_id" if "sample_id" in t.columns else t.columns[0]
