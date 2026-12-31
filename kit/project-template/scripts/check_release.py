@@ -11,7 +11,9 @@ Checks, each PASS / WARN / FAIL:
   replication    reviews/*-replicator.md for the PROVENANCE commit: "Verdict: Replicated" (Partially -> WARN)
   repro_audit    reviews/*-repro-auditor.md for HEAD: "Verdict: Reproducible"
   determinism    reviews/determinism-*.tsv for the PROVENANCE commit, all outputs match
-  qc             results/qc/design_report.md and gates.tsv exist; no FAIL gates
+  qc             results/qc/design_report.md and gates.tsv exist; no gate in any results/qc/*gates.tsv
+                 has a FAIL status (FAIL, FAIL_TABLE_MISSING, ...); every sheet declared beside a gate
+                 list (qc.sheets) is invoked as --sheet NAME somewhere in workflow/
   databases      every declared database (validation.required_databases) is pinned; unused entries WARN
                  (scripts/db_pins.py; databases are pinned as the analysis introduces them)
   report_numbers no typed result numbers in reports/*.qmd|Rmd
@@ -63,6 +65,46 @@ def databases_status(root: Path = Path(".")) -> tuple[str, str]:
     unparseable file FAILs: a project with no databases commits `databases: {}`.
     """
     return db_pins.summary(db_pins.check(Path(root)))
+
+
+def _gate_lists(node, path=""):
+    """Every mapping in the config holding a `gates` list, with its dotted path (qc, scfa, ...)."""
+    if isinstance(node, dict):
+        if isinstance(node.get("gates"), list):
+            yield path, node
+        for k, v in node.items():
+            yield from _gate_lists(v, f"{path}.{k}" if path else str(k))
+
+
+def qc_status(root: Path = Path(".")) -> tuple[str, str]:
+    """Gate outcomes are read by column NAME: the old line-ending match ("\tFAIL") missed every
+    FAIL_* status and broke as soon as a column was added after `status`."""
+    import csv
+    qcdir = root / "results" / "qc"
+    if not (qcdir / "gates.tsv").exists() or not (qcdir / "design_report.md").exists():
+        return "FAIL", "results/qc/gates.tsv or design_report.md missing"
+    fails, problems = [], []
+    for f in sorted(qcdir.glob("*gates.tsv")):
+        with f.open(newline="") as fh:
+            rd = csv.DictReader(fh, delimiter="\t")
+            if "status" not in (rd.fieldnames or []):
+                problems.append(f"{f.name} has no status column")
+                continue
+            fails += [f"{r['gate']} ({f.name}: {r['status']})" for r in rd if str(r["status"]).startswith("FAIL")]
+    # A declared sheet that no workflow step invokes never runs its gates, and that cannot be seen
+    # from inside one qc_gates.py call.
+    cfg = root / "config" / "config.yaml"
+    if cfg.exists():
+        import yaml
+        wf = " ".join(p.read_text(errors="replace") for p in (root / "workflow").rglob("*.nf")) \
+            if (root / "workflow").exists() else ""
+        for path, node in _gate_lists(yaml.safe_load(cfg.read_text()) or {}):
+            for sheet in node.get("sheets") or []:
+                if not re.search(rf"--sheet[ =]+['\"]?{re.escape(str(sheet))}\b", wf):
+                    problems.append(f"{path}.sheets declares '{sheet}' but no workflow step runs --sheet {sheet}")
+    if fails or problems:
+        return "FAIL", "; ".join([f"failed gates: {fails}"] * bool(fails) + problems)
+    return "PASS", "gates.tsv + design_report.md present"
 
 
 def main() -> int:
@@ -137,13 +179,7 @@ def main() -> int:
         bad = [l.split("\t")[0] for l in lines if not l.endswith("\ttrue")]
         add("determinism", "FAIL" if bad or not lines else "PASS", f"{dets[0]}: mismatched {bad}" if bad else str(dets[0]))
 
-    gates = Path("results/qc/gates.tsv")
-    design = Path("results/qc/design_report.md")
-    if not gates.exists() or not design.exists():
-        add("qc", "FAIL", "results/qc/gates.tsv or design_report.md missing")
-    else:
-        fails = [l.split("\t")[0] for l in gates.read_text().splitlines()[1:] if l.rstrip().endswith("\tFAIL")]
-        add("qc", "FAIL" if fails else "PASS", f"failed gates: {fails}" if fails else "gates.tsv + design_report.md present")
+    add("qc", *qc_status(Path(".")))
 
     status, detail = databases_status(Path("."))
     add("databases", status, detail)

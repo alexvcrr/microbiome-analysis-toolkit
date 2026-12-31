@@ -40,7 +40,9 @@ validation:
 qc:
   max_drop_fraction: 0.2               # kit default: fail the run if gates drop >20% of samples (check for a systematic problem); adjust with reason
   gates:
-    # table = metrics file a step emits (sample_id column); threshold_key points at the SOP value above
+    # table = metrics file a step emits (sample_id column); threshold_key points at the SOP value above.
+    # All keys and ops (==, !=, in_range, value, na, optional, covers_all_samples, sheet) are documented
+    # at the top of scripts/qc_gates.py; an unknown key, op or action stops the run.
     - {name: "amplicon_min_reads", table: "read_tracking.tsv", column: "nonchim", op: ">=", threshold_key: "amplicon.min_reads", action: "drop"}
     - {name: "micom_median_coverage", table: "coverage_report.tsv", column: "coverage", op: ">=", threshold_key: "micom.min_coverage", action: "fail", aggregate: "median"}
 
