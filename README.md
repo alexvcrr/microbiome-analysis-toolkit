@@ -85,8 +85,9 @@ sbatch workflow/run_slurm.sh
 ```
 
 Requirements: Nextflow ≥ 24.10, conda with the envs your analyses need already created (envs are found under
-`$CONDA_ENVS_ROOT`, else the `envs/` dir of `$CONDA_EXE`'s conda), SLURM, Python ≥ 3.10 with pandas, scipy,
-pyyaml and pytest for the tests.
+`$CONDA_ENVS_ROOT`, else the `envs/` dir of `$CONDA_EXE`'s conda), SLURM, Python ≥ 3.8 with pandas, scipy,
+pyyaml and pytest for the tests. The floor is 3.8 because MICOM pins the lab's MICOM env to it, and the
+kit's scripts and tests must run in the env that runs them (`test_python38_floor` checks this).
 
 ## Testing
 

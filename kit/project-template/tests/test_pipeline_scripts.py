@@ -1,4 +1,6 @@
 """Unit tests for the kit's validation / QC / provenance scripts. Run: python -m pytest tests/ -q"""
+from __future__ import annotations
+
 import json
 import subprocess
 import sys
@@ -6,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "scripts"
@@ -142,6 +145,225 @@ def test_qc_gates_max_drop_fraction(tmp_path):
 def test_qc_gates_aggregate_fail(tmp_path):
     g = [{"name": "median_reads", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold": 9000, "action": "fail", "aggregate": "median"}]
     assert gate_setup(tmp_path, g).returncode == 1
+
+
+GATE = {"name": "min_reads", "table": "read_tracking.tsv", "column": "nonchim", "op": ">=", "threshold": 5000, "action": "fail"}
+
+
+@pytest.mark.parametrize("bad, why", [
+    ({"action": "fial"}, "action"),                  # used to fall through to warn
+    ({"agregate": "median"}, "unknown key"),         # used to be ignored: per-sample instead of median
+    ({"optional": "false"}, "optional"),             # bool("false") is True
+    ({"op": "=>"}, "op"),
+    ({"threshold_key": "amplicon.min_reads"}, "exactly one"),
+])
+def test_qc_gates_invalid_config_stops(tmp_path, bad, why):
+    r = gate_setup(tmp_path, [{**GATE, **bad}])
+    assert r.returncode != 0 and why in r.stderr, r.stderr
+    assert not (tmp_path / "gates.tsv").exists(), "nothing may be evaluated from an invalid gate config"
+
+
+def test_qc_gates_duplicate_names_stop(tmp_path):
+    r = gate_setup(tmp_path, [GATE, GATE])
+    assert r.returncode != 0 and "duplicate" in r.stderr
+
+
+def test_qc_gates_report_action_is_recorded_only(tmp_path):
+    r = gate_setup(tmp_path, [{**GATE, "action": "report"}])
+    assert r.returncode == 0, r.stderr
+    assert pd.read_csv(tmp_path / "gates.tsv", sep="\t")["status"].tolist() == ["warn"]
+
+
+def test_qc_gates_header_only_table_is_not_a_pass(tmp_path):
+    r = gate_setup(tmp_path, [{**GATE, "table": "empty.tsv"}])
+    (tmp_path / "tables/empty.tsv").write_text("sample_id\tnonchim\n")
+    r = run("qc_gates.py", "--params", tmp_path / "params.json", "--samples", tmp_path / "samples.tsv", "--tables", tmp_path / "tables", "--outdir", tmp_path)
+    assert r.returncode == 1
+    assert pd.read_csv(tmp_path / "gates.tsv", sep="\t")["status"].tolist() == ["FAIL_NO_VALUES"]
+
+
+def test_qc_gates_ids_with_leading_zeros_are_dropped(tmp_path):
+    """A table whose IDs look numeric must still match the sample sheet: "001" must not become 1."""
+    gate_setup(tmp_path, [])
+    pd.DataFrame({"sample_id": ["001", "002", "003"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    (tmp_path / "tables/zeros.tsv").write_text("sample_id\tnonchim\n001\t9000\n002\t100\n003\t8000\n")
+    g = [{**GATE, "table": "zeros.tsv", "action": "drop"}]
+    (tmp_path / "params.json").write_text(json.dumps({"qc": {"max_drop_fraction": 0.5, "gates": g}}))
+    r = run("qc_gates.py", "--params", tmp_path / "params.json", "--samples", tmp_path / "samples.tsv", "--tables", tmp_path / "tables", "--outdir", tmp_path)
+    assert r.returncode == 0, r.stderr
+    kept = pd.read_csv(tmp_path / "passing_samples.tsv", sep="\t", dtype=str)["sample_id"].tolist()
+    assert kept == ["001", "003"]
+
+
+def test_qc_gates_missing_samples_counted_and_optionally_fatal(tmp_path):
+    gate_setup(tmp_path, [])
+    pd.DataFrame({"sample_id": ["S1", "S2", "S3", "S4", "S5"]}).to_csv(tmp_path / "samples.tsv", sep="\t", index=False)
+    args = ("qc_gates.py", "--params", tmp_path / "params.json", "--samples", tmp_path / "samples.tsv", "--tables", tmp_path / "tables", "--outdir", tmp_path)
+    (tmp_path / "params.json").write_text(json.dumps({"qc": {"gates": [{**GATE, "action": "warn"}]}}))
+    assert run(*args).returncode == 0
+    assert pd.read_csv(tmp_path / "gates.tsv", sep="\t")["n_missing"].tolist() == [1]
+    (tmp_path / "params.json").write_text(json.dumps({"qc": {"gates": [{**GATE, "action": "warn", "covers_all_samples": True}]}}))
+    r = run(*args)
+    assert r.returncode == 1
+    row = pd.read_csv(tmp_path / "gates.tsv", sep="\t").iloc[0]
+    assert row["status"] == "FAIL_SAMPLES_MISSING" and row["failed_samples"] == "S5"
+
+
+def gates_run(tmp, table, gates, ids=None, params=None, args=(), name="m.tsv"):
+    """Run qc_gates.py on one hand-written table (all cells as text; "" = empty cell)."""
+    (tmp / "tables").mkdir(exist_ok=True)
+    pd.DataFrame(table, dtype=str).to_csv(tmp / "tables" / name, sep="\t", index=False)
+    idc = (params or {}).get("validation", {}).get("id_column", "sample_id")
+    pd.DataFrame({idc: ids or list(table[idc])}).to_csv(tmp / "samples.tsv", sep="\t", index=False)
+    p = {**(params or {})}
+    p.setdefault("qc", {})["gates"] = gates
+    (tmp / "params.json").write_text(json.dumps(p))
+    r = run("qc_gates.py", "--params", tmp / "params.json", "--samples", tmp / "samples.tsv",
+            "--tables", tmp / "tables", "--outdir", tmp, *args)
+    out = tmp / f"{dict(zip(args[::2], args[1::2])).get('--prefix', '')}gates.tsv"
+    g = pd.read_csv(out, sep="\t", dtype=str, keep_default_na=False).set_index("gate") if out.exists() else None
+    return r, g
+
+
+# The table the xanthan session measured: an unparseable value, empty cells, a string status.
+XAN = {"sample_id": ["S1", "S2", "S3", "S4"], "nonchim": ["9000", "abc", "8000", ""],
+       "status": ["optimal", "optimal", "", "infeasible"]}
+
+
+def _g(name, **kw):
+    return {"name": name, "table": "m.tsv", "action": "warn", **kw}
+
+
+def test_qc_gates_counts_are_self_consistent(tmp_path):
+    """Unparseable = tested and failed; empty = not tested, fails under the default na: fail."""
+    r, g = gates_run(tmp_path, XAN, [_g("reads", column="nonchim", op=">=", threshold=5000)])
+    assert r.returncode == 0, r.stderr
+    row = g.loc["reads"]
+    assert (row.n_tested, row.n_failed, row.n_no_value) == ("3", "1", "1")
+    assert row.failed_samples == "S2,S4"
+
+
+def test_qc_gates_na_pass_skips_empty_but_not_unparseable(tmp_path):
+    r, g = gates_run(tmp_path, XAN, [_g("reads", column="nonchim", op=">=", threshold=5000, na="pass")])
+    assert g.loc["reads", "failed_samples"] == "S2"
+
+
+def test_qc_gates_string_ops_treat_empty_as_missing(tmp_path):
+    """An empty status is not an optimal solve, and must not slip through != either
+    (stringifying NaN to "nan" made `!= "infeasible"` pass an empty status)."""
+    r, g = gates_run(tmp_path, XAN, [_g("eq", column="status", op="==", value="optimal"),
+                                     _g("ne", column="status", op="!=", value="infeasible")])
+    assert r.returncode == 0, r.stderr
+    assert g.loc["eq", "failed_samples"] == "S3,S4" and g.loc["eq", "n_failed"] == "1"
+    assert g.loc["ne", "failed_samples"] == "S3,S4"
+
+
+def test_qc_gates_aggregate_does_not_skip_missing(tmp_path):
+    """min over [0.9, NA, 0.95] used to be 0.9 and pass: the strictest aggregate ignored the one
+    sample it exists to catch."""
+    t = {"sample_id": ["s1", "s2", "s3"], "x": ["0.9", "", "0.95"]}
+    gate = _g("agg_min", column="x", op=">=", threshold=0.8, aggregate="min", action="fail")
+    r, g = gates_run(tmp_path, t, [gate])
+    assert r.returncode == 1 and g.loc["agg_min", "status"] == "FAIL" and g.loc["agg_min", "failed_samples"] == "s2"
+    r, g = gates_run(tmp_path, t, [{**gate, "na": "pass"}])
+    assert r.returncode == 0 and g.loc["agg_min", "status"] == "pass", r.stderr
+
+
+def test_qc_gates_aggregate_fails_on_unparseable(tmp_path):
+    t = {"sample_id": ["s1", "s2"], "growth": ["0.5", "inf?"]}
+    r, g = gates_run(tmp_path, t, [_g("max_growth", column="growth", op="<=", threshold=2, aggregate="max", action="fail", na="pass")])
+    assert r.returncode == 1 and g.loc["max_growth", "failed_samples"] == "s2"
+
+
+def test_qc_gates_in_range(tmp_path):
+    t = {"sample_id": ["a", "b", "c"], "mu": ["0.1", "1.0", "3"]}
+    r, g = gates_run(tmp_path, t, [_g("mu", column="mu", op="in_range", threshold_key="qc.mu_range")],
+                     params={"qc": {"mu_range": [0.1, 1.0]}})
+    assert r.returncode == 0 and g.loc["mu", "failed_samples"] == "c", r.stderr     # inclusive at both ends
+    r, _ = gates_run(tmp_path, t, [_g("mu", column="mu", op="in_range", threshold_key="qc.mu_range")],
+                     params={"qc": {"mu_range": 1.0}})
+    assert r.returncode != 0 and "in_range" in r.stderr
+    r, _ = gates_run(tmp_path, t, [_g("mu", column="mu", op="in_range", threshold=[1.0, 0.1])])
+    assert r.returncode != 0 and "min > max" in r.stderr
+    r, g = gates_run(tmp_path, t, [_g("mu", column="mu", op="in_range", threshold_key="qc.mu_range")],
+                     params={"qc": {"mu_range": None}})
+    assert r.returncode == 1 and g.loc["mu", "status"] == "FAIL_NO_THRESHOLD"    # undecided, not malformed
+
+
+def test_qc_gates_ordering_op_rejects_text_threshold(tmp_path):
+    r, _ = gates_run(tmp_path, XAN, [_g("bad", column="status", op=">=", value="optimal")])
+    assert r.returncode != 0 and "numeric threshold" in r.stderr
+
+
+def test_qc_gates_all_values_unparseable_is_no_values(tmp_path):
+    t = {"sample_id": ["a", "b"], "x": ["yes", "no"]}
+    r, g = gates_run(tmp_path, t, [_g("x", column="x", op=">=", threshold=1)])
+    assert r.returncode == 1 and g.loc["x", "status"] == "FAIL_NO_VALUES"
+
+
+def test_qc_gates_summary_does_not_say_all_pass_when_a_gate_failed(tmp_path):
+    r, _ = gates_run(tmp_path, XAN, [_g("reads", column="nonchim", op=">=", threshold=5000, action="fail")])
+    assert r.returncode == 1
+    assert "pass all gates" not in r.stdout and "gates that FAILED: ['reads']" in r.stdout
+
+
+def test_qc_gates_id_column_from_validation(tmp_path):
+    t = {"enrichment_id": ["1a_D08", "001"], "x": ["5", "0"]}
+    r, g = gates_run(tmp_path, t, [_g("x", column="x", op=">=", threshold=1, action="drop")],
+                     params={"validation": {"id_column": "enrichment_id"}, "qc": {"max_drop_fraction": 0.9}})
+    assert r.returncode == 0, r.stderr
+    kept = pd.read_csv(tmp_path / "passing_samples.tsv", sep="\t", dtype=str)["enrichment_id"].tolist()
+    assert kept == ["1a_D08"]
+
+
+def test_qc_gates_sheets_must_be_declared_and_selected(tmp_path):
+    t = {"sample_id": ["a", "b"], "x": ["5", "0"]}
+    met = _g("met", column="x", op=">=", threshold=1, sheet="metabolomics")
+    main = _g("main", column="x", op=">=", threshold=1)
+    r, _ = gates_run(tmp_path, t, [main, met])                                   # sheet not declared
+    assert r.returncode != 0 and "not declared" in r.stderr
+    params = {"qc": {"sheets": ["metabolomics"]}}
+    r, g = gates_run(tmp_path, t, [main, met], params=params)
+    assert r.returncode == 0 and list(g.index) == ["main"], r.stderr              # main sheet only
+    r, g = gates_run(tmp_path, t, [main, met], params=params, args=("--sheet", "metabolomics", "--prefix", "met_"))
+    assert r.returncode == 0 and list(g.index) == ["met"], r.stderr
+    r, _ = gates_run(tmp_path, t, [main, met], params=params, args=("--sheet", "metabolomic"))
+    assert r.returncode != 0 and "not declared" in r.stderr                       # misspelt invocation
+
+
+def _qc_project(tmp, gates_rows, config=None, nf=""):
+    (tmp / "results/qc").mkdir(parents=True)
+    (tmp / "results/qc/design_report.md").write_text("ok")
+    pd.DataFrame(gates_rows).to_csv(tmp / "results/qc/gates.tsv", sep="\t", index=False)
+    (tmp / "config").mkdir()
+    (tmp / "config/config.yaml").write_text(yaml.safe_dump(config or {"qc": {"gates": []}}))
+    (tmp / "workflow").mkdir()
+    (tmp / "workflow/main.nf").write_text(nf)
+    return tmp
+
+
+@pytest.mark.parametrize("status", ["FAIL", "FAIL_TABLE_MISSING", "FAIL_NO_VALUES"])
+def test_check_release_reads_gate_status_by_name(tmp_path, status):
+    """`optional` now follows `status`, and FAIL_* statuses exist: neither may read as a pass."""
+    root = _qc_project(tmp_path, [{"gate": "g1", "status": status, "optional": False}])
+    s, detail = _load("check_release").qc_status(root)
+    assert s == "FAIL" and "g1" in detail, detail
+
+
+def test_check_release_reads_prefixed_gate_tables(tmp_path):
+    root = _qc_project(tmp_path, [{"gate": "g1", "status": "pass"}])
+    pd.DataFrame([{"gate": "m1", "status": "FAIL"}]).to_csv(root / "results/qc/metabolomics_gates.tsv", sep="\t", index=False)
+    s, detail = _load("check_release").qc_status(root)
+    assert s == "FAIL" and "m1" in detail, detail
+
+
+def test_check_release_declared_sheet_must_be_invoked(tmp_path):
+    cfg = {"qc": {"sheets": ["metabolomics"], "gates": []}}
+    root = _qc_project(tmp_path, [{"gate": "g1", "status": "pass"}], cfg, nf="qc_gates.py --params p.json")
+    s, detail = _load("check_release").qc_status(root)
+    assert s == "FAIL" and "metabolomics" in detail, detail
+    (root / "workflow/main.nf").write_text("qc_gates.py --params p.json --sheet metabolomics --prefix metabolomics_")
+    assert _load("check_release").qc_status(root)[0] == "PASS"
 
 
 def test_score_mock(tmp_path):
@@ -401,3 +623,33 @@ def test_db_pins_cli_exit_code(tmp_path):
     r = subprocess.run([sys.executable, str(SCRIPTS / "db_pins.py"), "--root", str(root)],
                        capture_output=True, text=True)
     assert r.returncode == 1 and r.stdout.startswith("FAIL silva"), r.stdout
+
+
+def _modern_annotations(tree) -> bool:
+    """True if any annotation uses `X | Y` or a builtin generic like list[str] (Python >= 3.9/3.10)."""
+    import ast
+    nodes = []
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            nodes += [a.annotation for a in n.args.args + n.args.kwonlyargs + n.args.posonlyargs if a.annotation]
+            nodes += [n.returns] if n.returns else []
+        elif isinstance(n, ast.AnnAssign):
+            nodes.append(n.annotation)
+    for a in nodes:
+        for m in ast.walk(a):
+            if isinstance(m, ast.BinOp) and isinstance(m.op, ast.BitOr):
+                return True
+            if isinstance(m, ast.Subscript) and isinstance(m.value, ast.Name) and m.value.id in {"list", "dict", "tuple", "set", "type", "frozenset"}:
+                return True
+    return False
+
+
+@pytest.mark.parametrize("path", sorted((ROOT / "scripts").glob("*.py")) + sorted((ROOT / "tests").glob("*.py")), ids=lambda p: p.name)
+def test_python38_floor(path):
+    """The kit supports Python 3.8: micom pins the lab's MICOM env (micom_old) to it, and a script or
+    test that fails to import there means its checks silently never run in that env."""
+    import ast
+    src = path.read_text()
+    tree = ast.parse(src, feature_version=(3, 8))          # walrus is fine; match / except* are not
+    if _modern_annotations(tree):
+        assert "from __future__ import annotations" in src, f"{path.name}: modern annotations need `from __future__ import annotations` on Python 3.8"

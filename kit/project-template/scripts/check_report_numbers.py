@@ -8,6 +8,8 @@ comments, headings, and lines ending in '<!-- literal-ok -->' (for numbers that 
 e.g. "V4 region", "515F", sample sizes stated in the design). Flags p-values, percentages,
 decimals and CI-like ranges. Exit 1 if anything is flagged.
 """
+from __future__ import annotations
+
 import re
 import sys
 from pathlib import Path
