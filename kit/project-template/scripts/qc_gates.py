@@ -195,6 +195,17 @@ def main() -> int:
     sheets = qc.get("sheets")
     if errs := validate(gate_list, sheets):
         sys.exit(f"{args.gates_key} config is invalid:\n  " + "\n  ".join(errs))
+    # Resolve every threshold_key before anything runs: a key renamed in config would otherwise
+    # surface as a bare KeyError part-way through, after other gates had been evaluated.
+    unresolved = []
+    for g in gate_list:
+        if "threshold_key" in g:
+            try:
+                get(params, g["threshold_key"])
+            except (KeyError, TypeError):
+                unresolved.append(f"{g['name']}: threshold_key '{g['threshold_key']}' is not in config")
+    if unresolved:
+        sys.exit(f"{args.gates_key}: threshold_key(s) do not resolve (renamed or misspelt?):\n  " + "\n  ".join(unresolved))
     selected = [g for g in gate_list if g.get("sheet") == args.sheet]
     if args.sheet is not None and args.sheet not in (sheets or []):
         sys.exit(f"--sheet {args.sheet!r} is not declared in {parent + '.' if parent else ''}sheets ({sheets})")

@@ -366,6 +366,14 @@ def test_check_release_declared_sheet_must_be_invoked(tmp_path):
     assert _load("check_release").qc_status(root)[0] == "PASS"
 
 
+def test_qc_gates_unresolvable_threshold_key_stops_with_a_clear_message(tmp_path):
+    """A threshold_key pointing at a renamed config key: stop before any gate runs, naming the key."""
+    r, g = gates_run(tmp_path, XAN, [_g("reads", column="nonchim", op=">=", threshold_key="amplicon.min_reads_renamed")],
+                     params={"amplicon": {"min_reads": 5000}})
+    assert r.returncode != 0 and "amplicon.min_reads_renamed" in r.stderr and "is not in config" in r.stderr, r.stderr
+    assert g is None, "no gate may be evaluated when a threshold_key does not resolve"
+
+
 def test_score_mock(tmp_path):
     pd.DataFrame({"taxon": ["a", "b", "c", "z"], "MOCK": [50, 50, 0, 0], "BLANK": [0, 0, 0, 5000], "S1": [10, 10, 10, 10000]}).to_csv(tmp_path / "t.tsv", sep="\t", index=False)
     pd.DataFrame({"taxon": ["a", "b", "c"], "rel_abundance": [1, 1, 1]}).to_csv(tmp_path / "e.tsv", sep="\t", index=False)
@@ -652,4 +660,7 @@ def test_python38_floor(path):
     src = path.read_text()
     tree = ast.parse(src, feature_version=(3, 8))          # walrus is fine; match / except* are not
     if _modern_annotations(tree):
-        assert "from __future__ import annotations" in src, f"{path.name}: modern annotations need `from __future__ import annotations` on Python 3.8"
+        # A real import statement, not the text: a copy inside a docstring would pass a text search.
+        has_future = any(isinstance(n, ast.ImportFrom) and n.module == "__future__"
+                         and any(a.name == "annotations" for a in n.names) for n in tree.body)
+        assert has_future, f"{path.name}: modern annotations need `from __future__ import annotations` on Python 3.8"
