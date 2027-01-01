@@ -99,6 +99,13 @@ bash tests/run_stub_test.sh         # whole pipeline with stub processes on fake
 
 CI runs both on every push (`.github/workflows/ci.yml`).
 
+`tests/test_process_outputs.py` and `tests/test_process_args.py` are static wiring checks that the launcher
+also runs before every real launch: each declared output must have a writer in the real script (a stub
+never executes the script, so a stub run cannot tell), and each `required=True` argument of a Python
+script must be passed by the process that calls it. A declared output the scan cannot resolve (a file
+name assembled in a loop, a library that fills a directory) is listed with a reason in the project's
+`tests/process_output_exceptions.tsv`; the format is in the test's header.
+
 ## Status
 
 The template's validation, QC, release and provenance logic is unit-tested, and the pipeline passes
