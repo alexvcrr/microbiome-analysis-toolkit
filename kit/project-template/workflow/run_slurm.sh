@@ -75,11 +75,16 @@ if ! command -v nextflow >/dev/null 2>&1; then
   type module >/dev/null 2>&1 || source /etc/profile >/dev/null 2>&1 || true   # batch shells may lack the module function
   module load "${NXF_MODULE:-nextflow/24.10.6}"
 fi
-if python3 -c "import pandas, scipy, pytest" 2>/dev/null; then
-  python3 -m pytest -q -p no:cacheprovider tests/test_pipeline_scripts.py || fail "script unit tests failed"
-else
-  echo "WARN pandas/scipy/pytest not importable by python3 here: script unit tests skipped"
-fi
+# Rule 19: this used to fall through to a WARN when the imports failed, which silently skipped
+# EVERY pre-flight unit test and launched anyway -- the gate disabling itself in the one condition
+# it exists to catch, so a launch whose tests were skipped could not be told from one whose tests
+# passed. python3 here is normally the conda base env, where all three are present; if they are
+# not, this machine cannot validate a launch and the launch must stop.
+python3 -c "import pandas, scipy, pytest" 2>/dev/null \
+  || fail "python3 cannot import pandas, scipy and pytest, so the pre-flight unit tests cannot run.
+         This is not a reason to launch unchecked (rule 19). Fix the interpreter, or run the suite
+         by hand and say so in the run record."
+python3 -m pytest -q -p no:cacheprovider tests/test_pipeline_scripts.py || fail "script unit tests failed"
 # Capture the newest trace from a REAL run before the stub test writes one of its own: a stub run
 # emits token outputs, so its staging says nothing about whether a notebook's inputs are wired.
 last_real_trace=$(ls -t logs/nextflow/trace_*.tsv 2>/dev/null | head -n 1)
