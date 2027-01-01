@@ -716,3 +716,79 @@ def test_db_pins_section_record_is_reported_as_not_content_verified(tmp_path):
     dbp = _load("db_pins")
     solver = [f for f in dbp.check(root, verify=True) if f.key == "solver"]
     assert solver and solver[0].level == "PASS" and "NOT VERIFIED" in solver[0].message, solver
+
+
+# --- review rounds: every file of an agent counts, and the newest round decides (2026-12-31, VE303) --------------
+def _plan_project(tmp_path, monkeypatch):
+    sys.path.insert(0, str(SCRIPTS))
+    import plan_hash as ph
+    (tmp_path / "docs").mkdir(); (tmp_path / "reviews").mkdir()
+    (tmp_path / "docs" / "analysis_plan.md").write_text("# Plan\nPrimary: X\n\n## Deviations\n")
+    monkeypatch.chdir(tmp_path)
+    return ph, ph.plan_hash(Path("docs/analysis_plan.md"))
+
+
+def _rev(name, verdict, h):
+    Path("reviews", name).write_text(f"Verdict: {verdict}\nCommit: abc\nplan_sha256: {h}\n")
+
+
+@pytest.mark.parametrize("name,key", [
+    ("2026-12-29-plan-reviewer.md", ("2026-12-29", 1)),
+    ("2026-12-29-r5-plan-reviewer.md", ("2026-12-29", 5)),
+    ("2026-12-29-plan-reviewer-round4.md", ("2026-12-29", 4)),
+    ("2026-12-18-rev10-plan-reviewer.md", ("2026-12-18", 10)),
+    ("2026-12-31-plan-reviewer-v3.md", ("2026-12-31", 3)),
+    ("2026-12-30-plan-reviewer-pangenus-r3.md", ("2026-12-30", 3)),
+    ("2026-12-29-plan-reviewer-deviations.md", ("2026-12-29", 1)),
+])
+def test_review_key_reads_every_lab_naming(name, key):
+    sys.path.insert(0, str(SCRIPTS))
+    import plan_hash as ph
+    assert ph.review_key(Path(name), "plan-reviewer") == key
+
+
+def test_later_round_approval_is_seen(tmp_path, monkeypatch):
+    ph, h = _plan_project(tmp_path, monkeypatch)
+    _rev("2026-12-31-plan-reviewer.md", "Revise plan", h)
+    _rev("2026-12-31-plan-reviewer-v2.md", "Revise plan", h)
+    _rev("2026-12-31-plan-reviewer-v3.md", "Approved with notes", h)
+    f, why = ph.approved_review()
+    assert f and f.endswith("-v3.md"), why
+
+
+def test_older_approval_does_not_outweigh_newer_revise(tmp_path, monkeypatch):
+    ph, h = _plan_project(tmp_path, monkeypatch)
+    _rev("2026-12-31-plan-reviewer.md", "Approved", h)
+    _rev("2026-12-31-plan-reviewer-v2.md", "Revise plan", h)          # same plan body, later round
+    f, why = ph.approved_review()
+    assert f is None and "v2" in why
+
+
+def test_superseded_and_unorderable_files(tmp_path, monkeypatch):
+    ph, h = _plan_project(tmp_path, monkeypatch)
+    _rev("2026-12-31-plan-reviewer-round9-superseded.md", "Revise plan", h)
+    _rev("2026-12-31-plan-reviewer.md", "Approved", h)
+    assert ph.approved_review()[0]                                  # superseded file ignored
+    _rev("2026-12-31-plan-reviewer-deviations.md", "Revise plan", h)  # same date and round: must agree
+    f, why = ph.approved_review()
+    assert f is None and "disagree" in why
+
+
+def test_review_of_a_secondary_plan_is_not_a_main_plan_verdict(tmp_path, monkeypatch):
+    # 2026_Tropini: pangenus-plan rounds carry the main plan_sha256 (template) plus pangenus_plan_sha256
+    ph, h = _plan_project(tmp_path, monkeypatch)
+    _rev("2026-12-29-plan-reviewer.md", "Approved with notes", h)
+    Path("reviews", "2026-12-30-plan-reviewer-pangenus-r3.md").write_text(
+        f"Verdict: Revise plan\nCommit: abc\nplan_sha256: {h}\npangenus_plan_sha256: {'1' * 64}\n")
+    assert ph.approved_review()[0].endswith("2026-12-29-plan-reviewer.md")
+    import check_release as cr
+    assert [r["other_plan"] for r in cr.review("plan-reviewer")] == [True, False]
+
+
+def test_check_release_uses_the_newest_round(tmp_path, monkeypatch):
+    ph, h = _plan_project(tmp_path, monkeypatch)
+    import check_release as cr
+    _rev("2026-12-31-replicator.md", "Replicated", h)
+    _rev("2026-12-31-r2-replicator.md", "Not replicated", h)
+    rs = cr.review("replicator")
+    assert [r["file"] for r in rs][0].endswith("r2-replicator.md")

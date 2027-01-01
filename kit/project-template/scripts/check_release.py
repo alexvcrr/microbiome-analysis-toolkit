@@ -31,7 +31,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from plan_hash import plan_hash, problems as plan_problems  # noqa: E402
+from plan_hash import OTHER_PLAN, newest, plan_hash, problems as plan_problems, review_files, review_key  # noqa: E402
 import db_pins  # noqa: E402
 
 
@@ -40,13 +40,15 @@ def git(*args: str) -> str:
 
 
 def review(agent: str) -> list[dict]:
-    """All reviews by an agent, newest first, with parsed header fields."""
+    """All reviews by an agent, newest round first (plan_hash.review_files), with parsed header fields."""
     out = []
-    for p in sorted(Path("reviews").glob(f"*-{agent}.md"), reverse=True):
+    for p in review_files(agent):
         head = p.read_text()[:4000]
         f = {k.lower(): m.group(1).strip() for k in ("Verdict", "Commit", "plan_sha256")
              if (m := re.search(rf"(?mi)^\**{k}\**:\s*(.+)$", head))}
         f["file"] = str(p)
+        f["key"] = review_key(p, agent)
+        f["other_plan"] = bool(OTHER_PLAN.search(head))      # reviews a secondary plan, not analysis_plan.md
         out.append(f)
     return out
 
@@ -149,22 +151,27 @@ def main() -> int:
         add("plan", "FAIL", "; ".join(probs))
     else:
         cur = plan_hash()
-        approved = [r for r in review("plan-reviewer") if r.get("plan_sha256") == cur]
-        if not approved:
+        top = newest([r for r in review("plan-reviewer") if r.get("plan_sha256") == cur and not r["other_plan"]],
+                     lambda r: r["key"])
+        bad = [f"{r['file']}: {r.get('verdict')}" for r in top if not r.get("verdict", "").lower().startswith("approved")]
+        if not top:
             add("plan", "FAIL", "no plan-reviewer review matches the current plan body")
-        elif not approved[0].get("verdict", "").lower().startswith("approved"):
-            add("plan", "FAIL", f"{approved[0]['file']}: {approved[0].get('verdict')}")
+        elif bad:
+            add("plan", "FAIL", "; ".join(bad))
         else:
-            add("plan", "PASS", approved[0]["file"])
+            add("plan", "PASS", top[0]["file"])
 
     def gate(name: str, agent: str, commit: str | None, good: str, partial: str | None = None) -> None:
         rs = [r for r in review(agent) if same(r.get("commit"), commit)]
         if not rs:
             add(name, "FAIL", f"no {agent} review for commit {str(commit)[:10]}")
             return
-        v = rs[0].get("verdict", "")
-        status = "PASS" if v.lower().startswith(good.lower()) else "WARN" if partial and v.lower().startswith(partial.lower()) else "FAIL"
-        add(name, status, f"{rs[0]['file']}: {v}")
+        def judge(v: str) -> str:
+            return "PASS" if v.lower().startswith(good.lower()) else "WARN" if partial and v.lower().startswith(partial.lower()) else "FAIL"
+        top = newest(rs, lambda r: r["key"])                 # newest round decides; same-round files must agree
+        order = {"FAIL": 0, "WARN": 1, "PASS": 2}
+        worst = min(top, key=lambda r: order[judge(r.get("verdict", ""))])
+        add(name, judge(worst.get("verdict", "")), f"{worst['file']}: {worst.get('verdict', '')}")
 
     gate("stats_review", "stats-reviewer", prov_commit, "OK to report")
     gate("replication", "replicator", prov_commit, "Replicated", "Partially")
