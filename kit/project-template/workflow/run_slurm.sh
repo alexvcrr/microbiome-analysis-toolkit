@@ -85,6 +85,11 @@ python3 -c "import pandas, scipy, pytest" 2>/dev/null \
          This is not a reason to launch unchecked (rule 19). Fix the interpreter, or run the suite
          by hand and say so in the run record."
 python3 -m pytest -q -p no:cacheprovider tests/test_pipeline_scripts.py || fail "script unit tests failed"
+# Static wiring checks, well under a second: every declared output has a writer in the real script (not only
+# in its stub), and every required=True argument is passed by the process. A stub run cannot catch either,
+# because a stub never executes the script; both defects otherwise surface only on the first real task.
+python3 -m pytest -q -p no:cacheprovider tests/test_process_outputs.py tests/test_process_args.py \
+  || fail "process wiring checks failed (declared outputs / required arguments): see above"
 # Capture the newest trace from a REAL run before the stub test writes one of its own: a stub run
 # emits token outputs, so its staging says nothing about whether a notebook's inputs are wired.
 last_real_trace=$(ls -t logs/nextflow/trace_*.tsv 2>/dev/null | head -n 1)
