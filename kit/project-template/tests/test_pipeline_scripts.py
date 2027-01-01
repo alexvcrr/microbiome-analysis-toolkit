@@ -792,3 +792,92 @@ def test_check_release_uses_the_newest_round(tmp_path, monkeypatch):
     _rev("2026-12-31-r2-replicator.md", "Not replicated", h)
     rs = cr.review("replicator")
     assert [r["file"] for r in rs][0].endswith("r2-replicator.md")
+
+
+# --- subject_label_column (r21_grant, 2026-12-31): a column checked against itself verifies nothing -------------
+def _subject_project(tmp_path, extra, libs=("7101_a", "7109_b")):
+    s = {"sample_id": ["7101", "7102"], "library_id": list(libs), "group": ["x", "y"], "batch": ["b1", "b1"]}
+    p = make_project(tmp_path, s, ["7101_R1.fastq.gz", "7102_R1.fastq.gz"],
+                     {"subject_column": "sample_id", "subject_label_regex": "^([0-9]{4})_", **extra})
+    r = run("validate_samples.py", "--params", p / "params.json", "--project-root", p, cwd=p)
+    v = pd.read_csv(p / "sample_validation.tsv", sep="\t")
+    return dict(zip(v["check"], v["status"])), r
+
+
+@pytest.mark.parametrize("extra,check,status", [
+    ({}, "subject_label_column", "FAIL"),                                  # default sample_id == subject_column
+    ({"subject_label_column": "library_id"}, "subject_id_vs_label", "FAIL"),  # 7109_b disagrees with 7102
+    ({"subject_label_column": "nope"}, "subject_label_column", "FAIL"),
+])
+def test_subject_label_column(tmp_path, extra, check, status):
+    got, r = _subject_project(tmp_path, extra)
+    assert got.get(check) == status, (got, r.stdout[-400:], r.stderr[-400:])
+
+
+def test_subject_label_column_agreeing_passes(tmp_path):
+    got, r = _subject_project(tmp_path, {"subject_label_column": "library_id"}, libs=("7101_a", "7102_b"))
+    assert got.get("subject_id_vs_label") == "PASS" and "subject_label_column" not in got, got
+
+
+# --- check_config_ids (2026_VE303, 2026-12-31): configured ids must exist in the pinned database -------------------
+def _ids_project(tmp_path, rules, models=None):
+    import yaml, zipfile, hashlib
+    (tmp_path / "config").mkdir(); (tmp_path / "db").mkdir()
+    z = tmp_path / "db" / "models.qza"
+    with zipfile.ZipFile(z, "w") as f:
+        for i, m in enumerate(models or ['{"id": "EX_but(e)"}', '{"id": "EX_but(e)"}, {"id": "EX_isoval(e)"}',
+                                          '{"id": "EX_succ(e)2"}']):
+            f.writestr(f"u/data/m{i}.json", m)
+        f.writestr("u/provenance/action.yaml", "EX_ivcoa(e)")           # bookkeeping: must not count
+    sha = hashlib.sha256(z.read_bytes()).hexdigest()
+    (tmp_path / "config" / "databases.yaml").write_text(yaml.safe_dump({"databases": {"agora": {
+        "name": "m", "version": "1", "path": "db/models.qza", "sha256": sha}}}))
+    (tmp_path / "config" / "config.yaml").write_text(yaml.safe_dump({"validation": {
+        "required_databases": ["agora"], "config_ids": rules},
+        "micom": {"pairs": [{"flux": "EX_but(e)"}, {"flux": "EX_isoval(e)"}], "bad": [{"flux": "EX_ivcoa(e)"}],
+                  "scfa": {"butyrate": {"id": "but"}}, "succ": ["EX_succ(e)"]}}))
+    return _load("check_config_ids").check(tmp_path)
+
+
+def test_config_ids_counts_and_passes(tmp_path):
+    f = _ids_project(tmp_path, [{"path": "micom.pairs", "field": "flux", "database": "agora"},
+                                {"path": "micom.scfa", "field": "id", "template": "EX_{}(e)", "database": "agora"}])
+    assert [x.level for x in f] == ["PASS", "PASS", "PASS"], [str(x) for x in f]
+    assert "2 of 3" in f[0].message and "1 of 3" in f[1].message
+
+
+@pytest.mark.parametrize("rule,needle", [
+    ({"path": "micom.bad", "field": "flux", "database": "agora"}, "0 of 3"),          # the VE303 defect
+    ({"path": "micom.succ", "database": "agora"}, "0 of 3"),                           # EX_succ(e)2 is another id
+    ({"path": "micom.nothing", "database": "agora"}, "checks nothing"),
+    ({"path": "micom.pairs", "field": "flux", "database": "other"}, "not declared"),
+])
+def test_config_ids_failures(tmp_path, rule, needle):
+    f = _ids_project(tmp_path, [rule])
+    assert any(x.level == "FAIL" and needle in x.message for x in f), [str(x) for x in f]
+
+
+def test_config_ids_min_members_warns_and_empty_rules_pass(tmp_path):
+    f = _ids_project(tmp_path, [{"path": "micom.pairs", "field": "flux", "database": "agora", "min_members": 2}])
+    assert [x.level for x in f] == ["PASS", "WARN"], [str(x) for x in f]
+    assert _load("check_config_ids").check(ROOT)[0].level in ("PASS", "WARN")   # the template: no rules, or all found
+
+
+# --- db_pins end to end, as 2026_VE303's tests/test_db_pins_strict.py pinned it ---------------------------------
+@pytest.mark.parametrize("present,args,code,needle", [
+    (True, ["--verify"], 0, "sha256 matches"),
+    (False, [], 1, "path not found"),
+    (False, ["--verify"], 1, "path not found"),
+])
+def test_db_pins_cli_end_to_end(tmp_path, present, args, code, needle):
+    import hashlib
+    (tmp_path / "config").mkdir(); (tmp_path / "db").mkdir()
+    if present:
+        (tmp_path / "db" / "thing.qza").write_bytes(b"pinned contents")
+    sha = hashlib.sha256(b"pinned contents").hexdigest()
+    (tmp_path / "config" / "databases.yaml").write_text(
+        f'databases:\n  thing:\n    name: "a"\n    version: "v1"\n    path: "db/thing.qza"\n    sha256: "{sha}"\n')
+    (tmp_path / "config" / "config.yaml").write_text('validation:\n  required_databases: ["thing"]\n')
+    r = subprocess.run([sys.executable, "-I", str(SCRIPTS / "db_pins.py"), *args], cwd=tmp_path,
+                       capture_output=True, text=True)
+    assert r.returncode == code and needle in r.stdout, r.stdout + r.stderr
