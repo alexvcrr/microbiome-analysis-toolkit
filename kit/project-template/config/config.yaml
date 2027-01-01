@@ -17,7 +17,8 @@ validation:
   required_columns: ["sample_id", "run", "batch", "group"]
   id_pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"   # no spaces/slashes: IDs become file names
   subject_column: null                 # e.g. "mouse_id" for repeated measures; take it from a verified source, not a parsed label
-  subject_label_regex: null            # optional cross-check: regex whose group 1 is the subject ID inside sample_id, e.g. "^(M[0-9]+)[.]" for M07.d14; mismatches FAIL
+  subject_label_regex: null            # optional cross-check: regex whose group 1 is the subject ID inside subject_label_column, e.g. "^(M[0-9]+)[.]" for M07.d14; mismatches FAIL
+  subject_label_column: null           # column the regex reads; default sample_id. Must differ from subject_column (a column checked against itself verifies nothing), e.g. library_id when sample_id is the subject
   variables_of_interest: ["group"]     # biological variables you will test (add e.g. "sex" if it is a question)
   nuisance_variables: ["run", "batch"] # technical/housing factors: add extraction_plate, cage, sequencing_lane, ...
   # Cramer's V between each variable of interest and each nuisance variable.
@@ -34,6 +35,10 @@ validation:
   raw_checksums: "full"                # full | sample | off. 'sample' checks raw_checksum_sample_n files picked with the global seed
   raw_checksum_sample_n: 20
   required_databases: []               # databases.yaml keys this project uses, added as each is introduced (with its pinned entry). Unpinned, sha256 mismatch, or a config value naming an undeclared key fails the run (scripts/db_pins.py)
+  # Identifiers in config that must exist in a pinned database (scripts/check_config_ids.py, launcher pre-flight).
+  # Add a rule when config first names ids from a database, e.g. MICOM exchange ids checked against the model DB:
+  #   - {path: micom.metabolites.validate_pairs, field: flux, database: agora2_micom, min_members: 50}
+  config_ids: []
   max_db_hash_gb: 50                   # larger database files are recorded but not re-hashed each run
 
 # --- QC_GATES (scripts/qc_gates.py): the only place samples are dropped -------------------------

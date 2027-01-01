@@ -9,7 +9,8 @@ Checks (each row of sample_validation.tsv is one check: PASS / WARN / FAIL):
   3. data/raw checksums against validation.raw_manifest (full | sample | off).
   4. Databases listed in validation.required_databases: pinned (scripts/db_pins.py), file sha256 matches;
      a config value naming an undeclared database fails; unused entries warn.
-  5. Subject IDs (if validation.subject_label_regex): the ID embedded in each sample label must
+  5. Subject IDs (if validation.subject_label_regex): the ID embedded in validation.subject_label_column
+     (default sample_id) must
      equal the subject column.
   6. Design: every pair of variables (interest x nuisance) cross-tabulated, Cramer's V from
      scipy (scipy.stats.contingency.association). V >= fail_cramers_v -> FAIL (design cannot
@@ -237,14 +238,26 @@ def check_design(df: pd.DataFrame, v: dict) -> list[str]:
             record("subject_column", "FAIL", f"{subj} not in samples.tsv")
         else:
             rx = v.get("subject_label_regex")
+            # Which column carries the embedded ID; default sample_id, so existing configs are unchanged. When
+            # sample_id IS the subject ID (one sample per subject, r21_grant), checking it against itself would
+            # pass while verifying nothing, so that is a FAIL: point the check at a column that embeds the ID.
+            lab_col = v.get("subject_label_column") or "sample_id"
+            if rx and lab_col not in df.columns:
+                record("subject_label_column", "FAIL", f"{lab_col} not in samples.tsv")
+                rx = None
+            if rx and lab_col == subj:
+                record("subject_label_column", "FAIL",
+                       f"subject_label_column == subject_column ({subj}): the check would compare {subj} with itself")
+                rx = None
             if rx:   # subject ID embedded in the sample label must agree with the subject column
-                lab = df["sample_id"].astype(str).str.extract(rx, expand=False)
+                lab = df[lab_col].astype(str).str.extract(rx, expand=False)
                 nomatch = df.loc[lab.isna(), "sample_id"].tolist()
                 diff = df.loc[lab.notna() & (lab != df[subj].astype(str)), ["sample_id", subj]]
                 bad = [f"{r.sample_id}:{getattr(r, subj)}" for r in diff.itertuples()]
                 record("subject_id_vs_label", "FAIL" if bad else "WARN" if nomatch else "PASS",
-                       f"{len(bad)} rows where {subj} != ID in sample label, e.g. {bad[:10]}" if bad
-                       else f"regex did not match {len(nomatch)} labels: {nomatch[:10]}" if nomatch else "subject IDs agree with labels")
+                       f"{len(bad)} rows where {subj} != ID in {lab_col}, e.g. {bad[:10]}" if bad
+                       else f"regex did not match {len(nomatch)} {lab_col} values: {nomatch[:10]}" if nomatch
+                       else f"{subj} agrees with the ID embedded in {lab_col} in all {len(df)} rows")
             per = df.groupby(subj).size()
             md += ["### Repeated measures", "", f"{per.size} subjects; samples per subject: min {per.min()}, median {per.median():g}, max {per.max()}", ""]
             record("repeated_measures", "WARN" if per.max() > 1 else "PASS",

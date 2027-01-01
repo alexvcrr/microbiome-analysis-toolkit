@@ -106,6 +106,11 @@ script must be passed by the process that calls it. A declared output the scan c
 name assembled in a loop, a library that fills a directory) is listed with a reason in the project's
 `tests/process_output_exceptions.tsv`; the format is in the test's header.
 
+`scripts/check_config_ids.py`, also in the launcher's pre-flight, checks that identifiers named in config
+(MICOM reaction or metabolite ids, medium ids, taxon names) exist in the pinned database they refer to,
+and prints how many members carry each. Rules go in `validation.config_ids`; the format is in the
+script's header.
+
 ## Status
 
 The template's validation, QC, release and provenance logic is unit-tested, and the pipeline passes

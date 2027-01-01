@@ -90,6 +90,9 @@ python3 -m pytest -q -p no:cacheprovider tests/test_pipeline_scripts.py || fail 
 # because a stub never executes the script; both defects otherwise surface only on the first real task.
 python3 -m pytest -q -p no:cacheprovider tests/test_process_outputs.py tests/test_process_args.py \
   || fail "process wiring checks failed (declared outputs / required arguments): see above"
+# Identifiers in config (validation.config_ids) must exist in the pinned database they name: an id found in no
+# model makes every comparison on it return nothing, and only a real run would otherwise show it.
+python3 scripts/check_config_ids.py --quiet || fail "a configured identifier is missing from its pinned database"
 # Capture the newest trace from a REAL run before the stub test writes one of its own: a stub run
 # emits token outputs, so its staging says nothing about whether a notebook's inputs are wired.
 last_real_trace=$(ls -t logs/nextflow/trace_*.tsv 2>/dev/null | head -n 1)
